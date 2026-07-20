@@ -2,8 +2,8 @@
   <div class="login-page">
     <div class="login-container">
       <div class="login-header">
-        <img src="/logo.png" alt="TradingAgents-CN" class="logo" />
-        <h1 class="title">TradingAgents-CN</h1>
+        <img src="/logo.png" alt="CaiCaiAgents" class="logo" />
+        <h1 class="title">CaiCaiAgents</h1>
         <p class="subtitle">多智能体股票分析学习平台</p>
       </div>
 
@@ -57,7 +57,7 @@
           <el-form-item>
             <div class="login-tip">
               <el-text type="info" size="small">
-                开源版使用默认账号：admin / admin123
+                默认账号：admin / admin123
               </el-text>
             </div>
           </el-form-item>
@@ -65,10 +65,7 @@
       </el-card>
 
       <div class="login-footer">
-        <p>&copy; 2025 TradingAgents-CN. All rights reserved.</p>
-        <p class="disclaimer">
-          TradingAgents-CN 是一个 AI 多 Agents 的股票分析学习平台。平台中的分析结论、观点和“投资建议”均由 AI 自动生成，仅用于学习、研究与交流，不构成任何形式的投资建议或承诺。用户据此进行的任何投资行为及其产生的风险与后果，均由用户自行承担。市场有风险，入市需谨慎。
-        </p>
+        <p>&copy; 2026 CaiCaiAgents</p>
       </div>
     </div>
   </div>
@@ -211,17 +208,6 @@ const handleLogin = async () => {
   p {
     margin: 0;
     font-size: 14px;
-  }
-
-  .disclaimer {
-    margin-top: 8px;
-    font-size: 12px;
-    line-height: 1.6;
-    max-width: 800px;
-    margin-left: auto;
-    margin-right: auto;
-    color: white;
-    opacity: 0.85;
   }
 }
 </style>

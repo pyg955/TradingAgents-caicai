@@ -8,9 +8,9 @@
     >
       <div class="sidebar-header">
         <div class="logo">
-          <img src="/logo.png" alt="TradingAgents-CN" />
+          <img src="/logo.png" alt="CaiCaiAgents" />
           <span v-show="!appStore.sidebarCollapsed" class="logo-text">
-            TradingAgents-CN
+            CaiCaiAgents
           </span>
         </div>
       </div>
