@@ -1,7 +1,7 @@
 {
-  "name": "tradingagents-frontend",
+  "name": "caicaiagents",
   "version": "1.0.0-preview",
-  "description": "TradingAgents-CN 现代化前端界面",
+  "description": "CaiCaiAgents 多智能体股票分析平台前端界面",
   "type": "module",
   "scripts": {
     "dev": "vite",
