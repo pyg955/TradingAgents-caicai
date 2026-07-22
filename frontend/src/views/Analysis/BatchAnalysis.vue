@@ -154,7 +154,7 @@
                 <div class="analysts-selection">
                   <el-checkbox-group v-model="batchForm.analysts" class="analysts-group">
                     <div
-                      v-for="analyst in ANALYSTS"
+                      v-for="analyst in VISIBLE_ANALYSTS"
                       :key="analyst.id"
                       class="analyst-option"
                     >
@@ -293,7 +293,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Files, TrendCharts, Check, Close } from '@element-plus/icons-vue'
-import { ANALYSTS, DEFAULT_ANALYSTS, convertAnalystNamesToIds } from '@/constants/analysts'
+import { ANALYSTS, VISIBLE_ANALYSTS, DEFAULT_ANALYSTS, convertAnalystNamesToIds } from '@/constants/analysts'
 import { configApi } from '@/api/config'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'

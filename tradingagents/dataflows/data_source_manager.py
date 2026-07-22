@@ -161,11 +161,12 @@ class DataSourceManager:
             logger.warning(f"⚠️ [数据源优先级] 从数据库读取失败: {e}，使用默认顺序")
 
         # 🔥 回退到默认顺序（兼容性）
-        # 默认顺序：AKShare > Tushare > BaoStock
+        # 默认顺序：BaoStock > AKShare > Tushare
+        # 注：BaoStock 使用自有数据中心，网络稳定性优于 AKShare（依赖东方财富/新浪）
         default_order = [
+            ChinaDataSource.BAOSTOCK,
             ChinaDataSource.AKSHARE,
             ChinaDataSource.TUSHARE,
-            ChinaDataSource.BAOSTOCK,
         ]
         # 只返回可用的数据源
         return [s for s in default_order if s in self.available_sources]
@@ -209,8 +210,9 @@ class DataSourceManager:
         if self.use_mongodb_cache:
             return ChinaDataSource.MONGODB
 
-        # 从环境变量获取，默认使用AKShare作为第一优先级数据源
-        env_source = os.getenv('DEFAULT_CHINA_DATA_SOURCE', DataSourceCode.AKSHARE).lower()
+        # 从环境变量获取，默认使用 BaoStock 作为第一优先级数据源
+        # 注：BaoStock 使用自有数据中心，网络稳定性优于 AKShare（依赖东方财富/新浪）
+        env_source = os.getenv('DEFAULT_CHINA_DATA_SOURCE', DataSourceCode.BAOSTOCK).lower()
 
         # 映射到枚举（使用统一编码）
         source_mapping = {
@@ -219,7 +221,7 @@ class DataSourceManager:
             DataSourceCode.BAOSTOCK: ChinaDataSource.BAOSTOCK,
         }
 
-        return source_mapping.get(env_source, ChinaDataSource.AKSHARE)
+        return source_mapping.get(env_source, ChinaDataSource.BAOSTOCK)
 
     # ==================== Tushare数据接口 ====================
 
@@ -902,6 +904,25 @@ class DataSourceManager:
             volume_value = self._get_volume_safely(display_data)
             result += f"   平均成交量: {volume_value:,.0f}股\n"
 
+            # 估值指标（来源于 BaoStock 的 peTTM/pbMRQ/psTTM 字段）
+            pe_ttm = latest_data.get('peTTM')
+            pb_mrq = latest_data.get('pbMRQ')
+            ps_ttm = latest_data.get('psTTM')
+            if pe_ttm is not None or pb_mrq is not None or ps_ttm is not None:
+                result += f"\n💎 估值指标 (截至最近交易日):\n"
+                if pe_ttm is not None and not pd.isna(pe_ttm):
+                    result += f"   市盈率(TTM): {pe_ttm:.2f}\n"
+                else:
+                    result += f"   市盈率(TTM): 数据不可用\n"
+                if pb_mrq is not None and not pd.isna(pb_mrq):
+                    result += f"   市净率(MRQ): {pb_mrq:.2f}\n"
+                else:
+                    result += f"   市净率(MRQ): 数据不可用\n"
+                if ps_ttm is not None and not pd.isna(ps_ttm):
+                    result += f"   市销率(TTM): {ps_ttm:.2f}\n"
+                else:
+                    result += f"   市销率(TTM): 数据不可用\n"
+
             return result
 
         except Exception as e:
@@ -1118,7 +1139,7 @@ class DataSourceManager:
                               })
 
                 # 数据质量异常时也尝试降级到其他数据源
-                fallback_result = self._try_fallback_sources(symbol, start_date, end_date)
+                fallback_result, fallback_source = self._try_fallback_sources(symbol, start_date, end_date)
                 if fallback_result and "❌" not in fallback_result and "错误" not in fallback_result:
                     logger.info(f"✅ [数据来源: 备用数据源] 降级成功获取数据: {symbol}")
                     return fallback_result
@@ -1138,7 +1159,8 @@ class DataSourceManager:
                             'error': str(e),
                             'event_type': 'data_fetch_exception'
                         }, exc_info=True)
-            return self._try_fallback_sources(symbol, start_date, end_date)
+            fallback_result, _ = self._try_fallback_sources(symbol, start_date, end_date)
+            return fallback_result
 
     def _get_mongodb_data(self, symbol: str, start_date: str, end_date: str, period: str = "daily") -> tuple[str, str | None]:
         """
@@ -1200,18 +1222,7 @@ class DataSourceManager:
                 # 获取股票基本信息
                 provider = self._get_tushare_adapter()
                 if provider:
-                    import asyncio
-                    try:
-                        loop = asyncio.get_event_loop()
-                        if loop.is_closed():
-                            loop = asyncio.new_event_loop()
-                            asyncio.set_event_loop(loop)
-                    except RuntimeError:
-                        # 在线程池中没有事件循环，创建新的
-                        loop = asyncio.new_event_loop()
-                        asyncio.set_event_loop(loop)
-
-                    stock_info = loop.run_until_complete(provider.get_stock_basic_info(symbol))
+                    stock_info = self._run_async_coro(provider.get_stock_basic_info(symbol))
                     stock_name = stock_info.get('name', f'股票{symbol}') if stock_info else f'股票{symbol}'
                 else:
                     stock_name = f'股票{symbol}'
@@ -1228,25 +1239,14 @@ class DataSourceManager:
                 return f"❌ Tushare提供器不可用"
 
             # 使用异步方法获取历史数据
-            import asyncio
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_closed():
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-            except RuntimeError:
-                # 在线程池中没有事件循环，创建新的
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-
-            data = loop.run_until_complete(provider.get_historical_data(symbol, start_date, end_date))
+            data = self._run_async_coro(provider.get_historical_data(symbol, start_date, end_date))
 
             if data is not None and not data.empty:
                 # 保存到缓存
                 self._save_to_cache(symbol, data, start_date, end_date)
 
                 # 获取股票基本信息（异步）
-                stock_info = loop.run_until_complete(provider.get_stock_basic_info(symbol))
+                stock_info = self._run_async_coro(provider.get_stock_basic_info(symbol))
                 stock_name = stock_info.get('name', f'股票{symbol}') if stock_info else f'股票{symbol}'
 
                 # 格式化返回
@@ -1272,6 +1272,20 @@ class DataSourceManager:
             logger.error(f"❌ [DataSourceManager详细日志] 异常堆栈: {traceback.format_exc()}")
             raise
 
+    @staticmethod
+    def _run_async_coro(coro):
+        """运行协程，兼容已有事件循环（FastAPI async 上下文）"""
+        import asyncio
+        import concurrent.futures
+        try:
+            asyncio.get_running_loop()
+            # 已有事件循环在运行，在新线程中执行避免冲突
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(asyncio.run, coro).result()
+        except RuntimeError:
+            # 没有运行中的事件循环，直接运行
+            return asyncio.run(coro)
+
     def _get_akshare_data(self, symbol: str, start_date: str, end_date: str, period: str = "daily") -> str:
         """使用AKShare获取多周期数据 - 包含技术指标计算"""
         logger.debug(f"📊 [AKShare] 调用参数: symbol={symbol}, start_date={start_date}, end_date={end_date}, period={period}")
@@ -1283,25 +1297,14 @@ class DataSourceManager:
             provider = get_akshare_provider()
 
             # 使用异步方法获取历史数据
-            import asyncio
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_closed():
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-            except RuntimeError:
-                # 在线程池中没有事件循环，创建新的
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-
-            data = loop.run_until_complete(provider.get_historical_data(symbol, start_date, end_date, period))
+            data = self._run_async_coro(provider.get_historical_data(symbol, start_date, end_date, period))
 
             duration = time.time() - start_time
 
             if data is not None and not data.empty:
                 # 🔧 修复：使用统一的格式化方法，包含技术指标计算
                 # 获取股票基本信息
-                stock_info = loop.run_until_complete(provider.get_stock_basic_info(symbol))
+                stock_info = self._run_async_coro(provider.get_stock_basic_info(symbol))
                 stock_name = stock_info.get('name', f'股票{symbol}') if stock_info else f'股票{symbol}'
 
                 # 调用统一的格式化方法（包含技术指标计算）
@@ -1327,23 +1330,12 @@ class DataSourceManager:
         provider = get_baostock_provider()
 
         # 使用异步方法获取历史数据
-        import asyncio
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_closed():
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-        except RuntimeError:
-            # 在线程池中没有事件循环，创建新的
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-
-        data = loop.run_until_complete(provider.get_historical_data(symbol, start_date, end_date, period))
+        data = self._run_async_coro(provider.get_historical_data(symbol, start_date, end_date, period))
 
         if data is not None and not data.empty:
             # 🔧 修复：使用统一的格式化方法，包含技术指标计算
             # 获取股票基本信息
-            stock_info = loop.run_until_complete(provider.get_stock_basic_info(symbol))
+            stock_info = self._run_async_coro(provider.get_stock_basic_info(symbol))
             stock_name = stock_info.get('name', f'股票{symbol}') if stock_info else f'股票{symbol}'
 
             # 调用统一的格式化方法（包含技术指标计算）

@@ -323,7 +323,38 @@ const loading = ref(true)
 const report = ref<ReportDetailData | null>(null)
 const activeModule = ref('')
 const llmConfigs = ref<LLMConfig[]>([]) // 存储所有模型配置
-const reportModuleKeys = computed<string[]>(() => report.value ? Object.keys(report.value.reports || {}) : [])
+// 报告模块排序优先级（与 SingleAnalysis.vue 保持一致）
+// 排序规则：最终交易决策 > 投资建议 > 交易员计划 > 风险管理 > 研究 > 分析师团队
+const REPORT_ORDER_PRIORITY: Record<string, number> = {
+  final_trade_decision: 1,
+  investment_plan: 2,
+  trader_investment_plan: 3,
+  risk_management_decision: 4,
+  risky_analyst: 5,
+  safe_analyst: 6,
+  neutral_analyst: 7,
+  research_team_decision: 8,
+  bull_researcher: 9,
+  bear_researcher: 10,
+  fundamentals_report: 11,
+  market_report: 12,
+  news_report: 13,
+  sentiment_report: 14,
+  investment_debate_state: 15,
+  risk_debate_state: 16,
+  detailed_analysis: 17
+}
+const reportModuleKeys = computed<string[]>(() => {
+  if (!report.value) return []
+  const keys = Object.keys(report.value.reports || {})
+  // 按优先级排序，未在优先级表中的模块排在最后（按字母序）
+  return keys.sort((a, b) => {
+    const pa = REPORT_ORDER_PRIORITY[a] ?? 999
+    const pb = REPORT_ORDER_PRIORITY[b] ?? 999
+    if (pa !== pb) return pa - pb
+    return a.localeCompare(b)
+  })
+})
 
 // 获取模型配置列表
 const fetchLLMConfigs = async () => {
@@ -357,9 +388,9 @@ const fetchReportDetail = async () => {
     if (result.success) {
       report.value = result.data
 
-      // 设置默认激活的模块
-      const reports = result.data.reports || {}
-      const moduleNames = Object.keys(reports)
+      // 设置默认激活的模块（使用排序后的 reportModuleKeys，确保第一个是最高优先级的模块）
+      // reportModuleKeys 是基于 report.value 的 computed，赋值后会自动更新
+      const moduleNames = reportModuleKeys.value
       if (moduleNames.length > 0) {
         activeModule.value = moduleNames[0]
       }

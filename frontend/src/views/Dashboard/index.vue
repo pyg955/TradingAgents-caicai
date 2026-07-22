@@ -24,7 +24,8 @@
     </div>
 
 
-    <!-- 学习中心推荐卡片 -->
+    <!-- 学习中心推荐卡片已隐藏（保留代码以便未来恢复） -->
+    <!--
     <el-card class="learning-highlight-card">
       <div class="learning-highlight">
         <div class="learning-icon">
@@ -32,7 +33,7 @@
         </div>
         <div class="learning-content">
           <h2>📚 AI股票分析学习中心</h2>
-          <p>从零开始学习AI、大语言模型和智能股票分析。了解多智能体系统如何协作分析股票，掌握提示词工程技巧，选择合适的大模型，理解AI的能力与局限性。</p>
+          <p>听猜猜的话吧，喊你卖你就卖吧</p>
           <div class="learning-features">
             <span class="feature-tag">🤖 AI基础知识</span>
             <span class="feature-tag">✍️ 提示词工程</span>
@@ -50,6 +51,7 @@
         </div>
       </div>
     </el-card>
+    -->
 
     <!-- 主要功能区域 -->
     <el-row :gutter="24" class="main-content">

@@ -58,6 +58,7 @@ def create_llm_by_provider(provider: str, model: str, backend_url: str, temperat
     normalized_provider = normalize_provider_key(provider)
 
     if normalized_provider in {"openai", "siliconflow", "openrouter", "aihubmix", "ollama", "deepseek", "qwen", "glm", "custom_openai", "qianfan"}:
+        omit_temperature = extra_kwargs.pop("omit_temperature", False)
         if not api_key:
             if normalized_provider == "siliconflow":
                 api_key = os.getenv('SILICONFLOW_API_KEY')
@@ -71,16 +72,18 @@ def create_llm_by_provider(provider: str, model: str, backend_url: str, temperat
                     api_key = os.getenv(env_key)
 
         factory_provider = "openai" if normalized_provider == "siliconflow" else normalized_provider
-        client = create_llm_client(
-            provider=factory_provider,
-            model=model,
-            base_url=backend_url,
-            api_key=api_key,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            timeout=timeout,
+        llm_kwargs = {
+            "provider": factory_provider,
+            "model": model,
+            "base_url": backend_url,
+            "api_key": api_key,
+            "max_tokens": max_tokens,
+            "timeout": timeout,
             **extra_kwargs,
-        )
+        }
+        if not omit_temperature:
+            llm_kwargs["temperature"] = temperature
+        client = create_llm_client(**llm_kwargs)
         return client.get_llm()
 
     if normalized_provider == "google":
@@ -525,6 +528,8 @@ class TradingAgentsGraph:
                 deep_timeout=deep_timeout,
                 backend_url=backend_url,
                 api_key=custom_api_key,
+                quick_extra_kwargs={"omit_temperature": provider_name.lower() == "mgtv"},
+                deep_extra_kwargs={"omit_temperature": provider_name.lower() == "mgtv"},
             )
 
             logger.info(f"✅ [自定义厂家 {provider_name}] 已配置自定义端点并应用用户配置的模型参数")

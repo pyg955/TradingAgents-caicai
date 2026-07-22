@@ -7,6 +7,7 @@ export interface Analyst {
   name: string
   description: string
   icon?: string
+  hidden?: boolean  // 是否在UI中隐藏（保留配置以便未来恢复）
 }
 
 // 系统支持的分析师列表
@@ -33,15 +34,19 @@ export const ANALYSTS: Analyst[] = [
     id: 'social',
     name: '社媒分析师',
     description: '分析社交媒体情绪、投资者心理和舆论导向',
-    icon: 'ChatDotRound'
+    icon: 'ChatDotRound',
+    hidden: true  // 已隐藏：社媒分析师卡片模块（数据源限制）
   }
 ]
 
-// 分析师名称列表（用于表单选项）
-export const ANALYST_NAMES = ANALYSTS.map(analyst => analyst.name)
+// 分析师名称列表（用于表单选项）- 排除已隐藏的分析师
+export const ANALYST_NAMES = ANALYSTS.filter(a => !a.hidden).map(analyst => analyst.name)
 
 // 默认选中的分析师
 export const DEFAULT_ANALYSTS = ['市场分析师', '基本面分析师']
+
+// 可见的分析师列表（过滤掉 hidden=true 的分析师）
+export const VISIBLE_ANALYSTS = ANALYSTS.filter(a => !a.hidden)
 
 // 根据名称获取分析师信息
 export const getAnalystByName = (name: string): Analyst | undefined => {

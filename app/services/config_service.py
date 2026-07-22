@@ -1027,10 +1027,13 @@ class ConfigService:
                     "model": llm_config.model_name,
                     "messages": [
                         {"role": "user", "content": "Hello, please respond with 'OK' if you can read this."}
-                    ],
-                    "max_tokens": 200,  # 增加到200，给推理模型（如o1/gpt-5）足够空间
-                    "temperature": 0.1
+                    ]
                 }
+                if provider_str != "mgtv":
+                    data.update({
+                        "max_tokens": 200,  # 增加到200，给推理模型（如o1/gpt-5）足够空间
+                        "temperature": 0.1
+                    })
 
                 logger.info(f"🌐 发送测试请求到: {url}")
                 logger.info(f"📦 使用模型: {llm_config.model_name}")
@@ -4625,6 +4628,19 @@ class ConfigService:
                 # 智谱AI使用 glm-4 模型进行测试
                 test_model = "glm-4"
                 logger.info(f"🔍 智谱AI使用测试模型: {test_model}")
+            else:
+                # 未知/自定义厂家：从 /models 接口获取可用模型用于测试
+                try:
+                    models_url = f"{base_url}/models"
+                    models_resp = requests.get(models_url, headers=headers, timeout=10)
+                    if models_resp.status_code == 200:
+                        models_data = models_resp.json()
+                        available_models = models_data.get("data", [])
+                        if available_models:
+                            test_model = available_models[0].get("id", "gpt-3.5-turbo")
+                            logger.info(f"🔍 自定义厂家 {display_name} 使用可用模型测试: {test_model}")
+                except Exception as e:
+                    logger.warning(f"⚠️ 获取 {display_name} 模型列表失败，使用默认模型: {e}")
 
             # 使用一个通用的模型名称进行测试
             # 聚合渠道通常支持多种模型，这里使用 gpt-3.5-turbo 作为测试

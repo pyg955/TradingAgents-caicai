@@ -11,10 +11,13 @@
       <template #title>仪表板</template>
     </el-menu-item>
 
+    <!-- 学习中心已隐藏（保留代码以便未来恢复） -->
+    <!--
     <el-menu-item index="/learning">
       <el-icon><Reading /></el-icon>
       <template #title>学习中心</template>
     </el-menu-item>
+    -->
 
     <el-sub-menu index="/analysis">
       <template #title>
@@ -91,10 +94,13 @@
       </el-sub-menu>
     </el-sub-menu>
 
+    <!-- 关于模块已隐藏（保留代码以便未来恢复） -->
+    <!--
     <el-menu-item index="/about">
       <el-icon><InfoFilled /></el-icon>
       <template #title>关于</template>
     </el-menu-item>
+    -->
   </el-menu>
 </template>
 

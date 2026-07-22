@@ -114,45 +114,13 @@ const routes: RouteRecordRaw[] = [
       }
     ]
   },
+  // 学习中心模块已隐藏（保留路由定义以便未来恢复，但通过重定向跳转到仪表板）
   {
     path: '/learning',
-    name: 'Learning',
-    component: () => import('@/layouts/BasicLayout.vue'),
+    redirect: '/dashboard',
     meta: {
-      title: '学习中心',
-      icon: 'Reading',
-      requiresAuth: false,
-      transition: 'fade'
-    },
-    children: [
-      {
-        path: '',
-        name: 'LearningHome',
-        component: () => import('@/views/Learning/index.vue'),
-        meta: {
-          title: '学习中心',
-          requiresAuth: false
-        }
-      },
-      {
-        path: ':category',
-        name: 'LearningCategory',
-        component: () => import('@/views/Learning/Category.vue'),
-        meta: {
-          title: '学习分类',
-          requiresAuth: false
-        }
-      },
-      {
-        path: 'article/:id',
-        name: 'LearningArticle',
-        component: () => import('@/views/Learning/Article.vue'),
-        meta: {
-          title: '文章详情',
-          requiresAuth: false
-        }
-      }
-    ]
+      hidden: true  // 标记为隐藏，不显示在菜单中
+    }
   },
   {
     path: '/stocks',
@@ -348,15 +316,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
 
+  // 关于模块已隐藏（保留路由定义以便未来恢复，但通过重定向跳转到仪表板）
   {
     path: '/about',
-    name: 'About',
-    component: () => import('@/views/About/index.vue'),
+    redirect: '/dashboard',
     meta: {
-      title: '关于',
-      icon: 'InfoFilled',
-      requiresAuth: false, // 关于页面不需要认证
-      transition: 'fade'
+      hidden: true  // 标记为隐藏，不显示在菜单中
     }
   },
   {

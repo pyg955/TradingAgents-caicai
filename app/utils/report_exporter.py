@@ -107,25 +107,54 @@ class ReportExporter:
             content_parts.append("---")
             content_parts.append("")
         
-        # 各模块内容
+        # 各模块内容（按重要性优先级排序）
+        # 排序规则：最终交易决策 > 投资建议 > 交易员计划 > 风险管理 > 研究 > 分析师团队 > 其他
         module_order = [
-            "company_overview",
-            "financial_analysis", 
+            "final_trade_decision",
+            "investment_plan",
+            "investment_recommendation",
+            "trader_investment_plan",
+            "risk_management_decision",
+            "risky_analyst",
+            "safe_analyst",
+            "neutral_analyst",
+            "research_team_decision",
+            "bull_researcher",
+            "bear_researcher",
+            "fundamentals_report",
+            "market_report",
             "technical_analysis",
+            "news_report",
+            "sentiment_report",
             "market_analysis",
             "risk_analysis",
             "valuation_analysis",
-            "investment_recommendation"
+            "financial_analysis",
+            "company_overview"
         ]
-        
+
         module_titles = {
-            "company_overview": "🏢 公司概况",
-            "financial_analysis": "💰 财务分析",
+            "final_trade_decision": "🎯 最终交易决策",
+            "investment_plan": "📋 投资建议",
+            "investment_recommendation": "🎯 投资建议",
+            "trader_investment_plan": "💼 交易员计划",
+            "risk_management_decision": "👔 投资组合经理",
+            "risky_analyst": "⚡ 激进分析师",
+            "safe_analyst": "🛡️ 保守分析师",
+            "neutral_analyst": "⚖️ 中性分析师",
+            "research_team_decision": "🔬 研究经理决策",
+            "bull_researcher": "🐂 多头研究员",
+            "bear_researcher": "🐻 空头研究员",
+            "fundamentals_report": "💰 基本面分析",
+            "market_report": "📈 市场技术分析",
             "technical_analysis": "📈 技术分析",
+            "news_report": "📰 新闻事件分析",
+            "sentiment_report": "💭 市场情绪分析",
             "market_analysis": "🌍 市场分析",
             "risk_analysis": "⚠️ 风险分析",
             "valuation_analysis": "💎 估值分析",
-            "investment_recommendation": "🎯 投资建议"
+            "financial_analysis": "💰 财务分析",
+            "company_overview": "🏢 公司概况"
         }
         
         # 按顺序添加模块

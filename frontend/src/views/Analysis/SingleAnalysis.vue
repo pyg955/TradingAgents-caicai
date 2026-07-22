@@ -123,12 +123,11 @@
                 <h4 class="section-title">👥 分析师团队</h4>
                 <div class="analysts-grid">
                   <div
-                    v-for="analyst in ANALYSTS"
+                    v-for="analyst in VISIBLE_ANALYSTS"
                     :key="analyst.id"
                     class="analyst-card"
                     :class="{ 
-                      active: analysisForm.selectedAnalysts.includes(analyst.name),
-                      disabled: analyst.name === '社媒分析师' && analysisForm.market === 'A股'
+                      active: analysisForm.selectedAnalysts.includes(analyst.name)
                     }"
                     @click="toggleAnalyst(analyst.name)"
                   >
@@ -148,7 +147,7 @@
                     </div>
                   </div>
                 </div>
-                
+
                 <!-- A股提示 -->
                 <el-alert
                   v-if="analysisForm.market === 'A股'"
@@ -712,7 +711,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { configApi } from '@/api/config'
 import DeepModelSelector from '@/components/DeepModelSelector.vue'
-import { ANALYSTS, convertAnalystNamesToIds } from '@/constants/analysts'
+import { ANALYSTS, VISIBLE_ANALYSTS, convertAnalystNamesToIds } from '@/constants/analysts'
 import { marked } from 'marked'
 import { recommendModels } from '@/api/modelCapabilities'
 import { validateStockCode, getStockCodeFormatHelp } from '@/utils/stockValidator'
@@ -892,7 +891,8 @@ const fetchStockInfo = () => {
 
 // 切换分析师
 const toggleAnalyst = (analystName: string) => {
-  if (analystName === '社媒分析师' && analysisForm.market === 'A股') {
+  // 社媒分析师已从UI中隐藏，不再可选
+  if (analystName === '社媒分析师') {
     return
   }
 
@@ -1259,33 +1259,36 @@ const getAnalysisReports = (data: any) => {
     return reports
   }
 
-  // 定义报告映射（按照完整的分析流程顺序）
+  // 定义报告映射（按重要性优先排序）
+  // 排序规则：最终交易决策 > 投资建议 > 交易员计划 > 风险管理 > 研究 > 分析师团队
   const reportMappings = [
-    // 分析师团队 (4个)
-    { key: 'market_report', title: '📈 市场技术分析', category: '分析师团队' },
-    { key: 'sentiment_report', title: '💭 市场情绪分析', category: '分析师团队' },
-    { key: 'news_report', title: '📰 新闻事件分析', category: '分析师团队' },
-    { key: 'fundamentals_report', title: '💰 基本面分析', category: '分析师团队' },
+    // 1. 最终交易决策（最重要）
+    { key: 'final_trade_decision', title: '🎯 最终交易决策', category: '最终决策' },
 
-    // 研究团队 (3个)
-    { key: 'bull_researcher', title: '🐂 多头研究员', category: '研究团队' },
-    { key: 'bear_researcher', title: '🐻 空头研究员', category: '研究团队' },
-    { key: 'research_team_decision', title: '🔬 研究经理决策', category: '研究团队' },
+    // 2. 投资建议
+    { key: 'investment_plan', title: '📋 投资建议', category: '投资建议' },
 
-    // 交易团队 (1个)
+    // 3. 交易员计划
     { key: 'trader_investment_plan', title: '💼 交易员计划', category: '交易团队' },
 
-    // 风险管理团队 (4个)
+    // 4. 风险管理团队（按重要性降序）
+    { key: 'risk_management_decision', title: '👔 投资组合经理', category: '风险管理团队' },
     { key: 'risky_analyst', title: '⚡ 激进分析师', category: '风险管理团队' },
     { key: 'safe_analyst', title: '🛡️ 保守分析师', category: '风险管理团队' },
     { key: 'neutral_analyst', title: '⚖️ 中性分析师', category: '风险管理团队' },
-    { key: 'risk_management_decision', title: '👔 投资组合经理', category: '风险管理团队' },
 
-    // 最终决策 (1个)
-    { key: 'final_trade_decision', title: '🎯 最终交易决策', category: '最终决策' },
+    // 5. 研究团队
+    { key: 'research_team_decision', title: '🔬 研究经理决策', category: '研究团队' },
+    { key: 'bull_researcher', title: '🐂 多头研究员', category: '研究团队' },
+    { key: 'bear_researcher', title: '🐻 空头研究员', category: '研究团队' },
+
+    // 6. 分析师团队（基础分析）
+    { key: 'fundamentals_report', title: '💰 基本面分析', category: '分析师团队' },
+    { key: 'market_report', title: '📈 市场技术分析', category: '分析师团队' },
+    { key: 'news_report', title: '📰 新闻事件分析', category: '分析师团队' },
+    { key: 'sentiment_report', title: '💭 市场情绪分析', category: '分析师团队' },
 
     // 兼容旧格式
-    { key: 'investment_plan', title: '📋 投资建议', category: '其他' },
     { key: 'investment_debate_state', title: '🔬 研究团队决策（旧）', category: '其他' },
     { key: 'risk_debate_state', title: '⚖️ 风险管理团队（旧）', category: '其他' }
   ]
