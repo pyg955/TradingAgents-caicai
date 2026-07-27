@@ -5,30 +5,65 @@ BaoStock统一数据提供器
 """
 import asyncio
 import logging
+import os
+import socket
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Optional, Union
+from threading import RLock
+from typing import Callable, Dict, Any, List, Optional, TypeVar, Union
 import pandas as pd
 
 from ..base_provider import BaseStockDataProvider
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
 
 class BaoStockProvider(BaseStockDataProvider):
     """BaoStock统一数据提供器"""
-    
+
+    # BaoStock 默认服务器配置
+    DEFAULT_BAOSTOCK_HOST = "public-api.baostock.com"
+    DEFAULT_BAOSTOCK_PORT = 10030
+
+    # 黑名单/限流后的冷却时间（分钟）
+    SESSION_COOLDOWN_MINUTES = 30
+
     def __init__(self):
         """初始化BaoStock提供器"""
         super().__init__("baostock")
         self.bs = None
         self.connected = False
+        # 网络可达性缓存（避免每次调用都做 TCP 探测）
+        self._network_reachable: Optional[bool] = None
+        self._network_check_time: Optional[datetime] = None
+        # 会话守卫：锁、会话状态、冷却截止时间
+        self._session_lock = RLock()
+        self._session_active = False
+        self._cooldown_until: Optional[datetime] = None
         self._init_baostock()
-    
+
     def _init_baostock(self):
         """初始化BaoStock连接"""
         try:
             import baostock as bs
             self.bs = bs
+
+            # 支持通过环境变量自定义 BaoStock 服务器（用于内网/代理环境）
+            custom_host = os.environ.get("BAOSTOCK_SERVER_HOST", "").strip()
+            custom_port = os.environ.get("BAOSTOCK_SERVER_PORT", "").strip()
+            if custom_host or custom_port:
+                try:
+                    import baostock.common.contants as bs_cons
+                    if custom_host:
+                        bs_cons.BAOSTOCK_SERVER_IP = custom_host
+                        logger.info(f"🔧 BaoStock 自定义服务器地址: {custom_host}")
+                    if custom_port:
+                        bs_cons.BAOSTOCK_SERVER_PORT = int(custom_port)
+                        logger.info(f"🔧 BaoStock 自定义服务器端口: {custom_port}")
+                except Exception as e:
+                    logger.warning(f"⚠️ 设置自定义 BaoStock 服务器失败，使用默认值: {e}")
+
             logger.info("🔧 BaoStock模块加载成功")
             self.connected = True
         except ImportError as e:
@@ -37,7 +72,102 @@ class BaoStockProvider(BaseStockDataProvider):
         except Exception as e:
             logger.error(f"❌ BaoStock初始化失败: {e}")
             self.connected = False
-    
+
+    def _ensure_session(self) -> None:
+        """确保已建立 BaoStock 登录会话。
+
+        冷却期内直接抛出异常，避免重复登录加剧服务端拒绝；
+        非冷却期且会话已激活时直接复用，否则执行一次登录。
+        """
+        now = datetime.now()
+        if self._cooldown_until is not None and now < self._cooldown_until:
+            raise RuntimeError(
+                f"BaoStock 处于冷却期（直至 {self._cooldown_until:%Y-%m-%d %H:%M:%S}），"
+                f"疑似被服务端限流或拉黑，已跳过登录"
+            )
+        if self._session_active:
+            return
+        if not self.connected or self.bs is None:
+            raise RuntimeError("BaoStock 模块未初始化")
+
+        lg = self.bs.login()
+        if lg.error_code != '0':
+            message = lg.error_msg or "未知登录错误"
+            if "黑名单" in message or "限流" in message:
+                self._cooldown_until = now + timedelta(minutes=self.SESSION_COOLDOWN_MINUTES)
+                logger.warning(
+                    f"⚠️ BaoStock 登录被服务端拒绝（{message}），"
+                    f"进入 {self.SESSION_COOLDOWN_MINUTES} 分钟冷却期"
+                )
+            raise RuntimeError(f"BaoStock 登录失败: {message}")
+        self._session_active = True
+
+    def _run_with_session(self, operation: Callable[[], T]) -> T:
+        """在会话守卫内执行同步操作。
+
+        所有 BaoStock 查询都通过此入口串行执行：首次调用登录，
+        后续调用复用会话；操作异常时会将会话标记为失效，下次请求重新登录。
+        """
+        with self._session_lock:
+            self._ensure_session()
+            try:
+                return operation()
+            except Exception:
+                self._session_active = False
+                raise
+
+    def close(self) -> None:
+        """显式注销当前 BaoStock 会话。
+
+        仅在应用关闭或调用方主动清理时使用；常规查询不注销。
+        """
+        with self._session_lock:
+            if self._session_active and self.bs is not None:
+                try:
+                    self.bs.logout()
+                except Exception as e:
+                    logger.warning(f"BaoStock 注销时出现异常: {e}")
+            self._session_active = False
+
+    def _check_network_reachable(self, timeout: float = 5.0) -> bool:
+        """检测 BaoStock 服务器 TCP 端口是否可达。
+
+        缓存 5 分钟内的检测结果，避免每次调用都做 TCP 探测。
+        """
+        # 5 分钟内的缓存
+        if (self._network_reachable is not None
+                and self._network_check_time is not None
+                and (datetime.now() - self._network_check_time).total_seconds() < 300):
+            return self._network_reachable
+
+        host = self.DEFAULT_BAOSTOCK_HOST
+        port = self.DEFAULT_BAOSTOCK_PORT
+        try:
+            import baostock.common.contants as bs_cons
+            host = bs_cons.BAOSTOCK_SERVER_IP
+            port = bs_cons.BAOSTOCK_SERVER_PORT
+        except Exception:
+            pass
+
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(timeout)
+            s.connect((host, port))
+            s.close()
+            self._network_reachable = True
+            self._network_check_time = datetime.now()
+            return True
+        except Exception as e:
+            self._network_reachable = False
+            self._network_check_time = datetime.now()
+            logger.warning(
+                f"⚠️ BaoStock 服务器 {host}:{port} 不可达: {e}。"
+                f"可能原因: 1) 本机防火墙阻断出站 {port} 端口; "
+                f"2) 公司网络策略; 3) 服务器维护中。"
+                f"如需走代理，请设置环境变量 BAOSTOCK_SERVER_HOST/BAOSTOCK_SERVER_PORT 指向可达的内网镜像。"
+            )
+            return False
+
     async def connect(self) -> bool:
         """连接到BaoStock数据源"""
         return await self.test_connection()
@@ -46,7 +176,11 @@ class BaoStockProvider(BaseStockDataProvider):
         """测试BaoStock连接"""
         if not self.connected or not self.bs:
             return False
-        
+
+        # 先做 TCP 端口可达性检测，避免 bs.login() 在不可达时抛出混乱错误
+        if not await asyncio.to_thread(self._check_network_reachable):
+            return False
+
         try:
             # 异步测试登录
             def test_login():
@@ -55,7 +189,7 @@ class BaoStockProvider(BaseStockDataProvider):
                     raise Exception(f"登录失败: {lg.error_msg}")
                 self.bs.logout()
                 return True
-            
+
             await asyncio.to_thread(test_login)
             logger.info("✅ BaoStock连接测试成功")
             return True
@@ -639,7 +773,7 @@ class BaoStockProvider(BaseStockDataProvider):
     async def get_financial_data(self, code: str, year: Optional[int] = None,
                                quarter: Optional[int] = None) -> Dict[str, Any]:
         """
-        获取财务数据
+        获取财务数据，自动回退到最近可用季度
 
         Args:
             code: 股票代码
@@ -655,70 +789,90 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             logger.info(f"💰 获取BaoStock财务数据: {code}")
 
-            # 如果没有指定年份和季度，使用当前年份的最新季度
+            # 如果没有指定年份和季度，自动计算并回退
             if year is None:
                 year = datetime.now().year
             if quarter is None:
                 current_month = datetime.now().month
                 quarter = (current_month - 1) // 3 + 1
 
+            # 构建待尝试的季度列表（从当前季度向前回退最多4个季度）
+            periods_to_try = []
+            y, q = year, quarter
+            for _ in range(4):
+                periods_to_try.append((y, q))
+                q -= 1
+                if q < 1:
+                    q = 4
+                    y -= 1
+
             financial_data = {}
 
-            # 1. 获取盈利能力数据
-            try:
-                profit_data = await self._get_profit_data(code, year, quarter)
-                if profit_data:
-                    financial_data['profit_data'] = profit_data
-                    logger.debug(f"✅ {code}盈利能力数据获取成功")
-            except Exception as e:
-                logger.debug(f"获取{code}盈利能力数据失败: {e}")
+            for try_year, try_quarter in periods_to_try:
+                financial_data = await self._fetch_financial_for_period(code, try_year, try_quarter)
+                if financial_data:
+                    logger.info(f"✅ BaoStock财务数据获取成功: {code}, 报告期: {try_year}Q{try_quarter}, {len(financial_data)}个数据集")
+                    return financial_data
+                else:
+                    logger.debug(f"⚠️ {code} {try_year}Q{try_quarter} 无数据，尝试上一季度")
 
-            # 2. 获取营运能力数据
-            try:
-                operation_data = await self._get_operation_data(code, year, quarter)
-                if operation_data:
-                    financial_data['operation_data'] = operation_data
-                    logger.debug(f"✅ {code}营运能力数据获取成功")
-            except Exception as e:
-                logger.debug(f"获取{code}营运能力数据失败: {e}")
-
-            # 3. 获取成长能力数据
-            try:
-                growth_data = await self._get_growth_data(code, year, quarter)
-                if growth_data:
-                    financial_data['growth_data'] = growth_data
-                    logger.debug(f"✅ {code}成长能力数据获取成功")
-            except Exception as e:
-                logger.debug(f"获取{code}成长能力数据失败: {e}")
-
-            # 4. 获取偿债能力数据
-            try:
-                balance_data = await self._get_balance_data(code, year, quarter)
-                if balance_data:
-                    financial_data['balance_data'] = balance_data
-                    logger.debug(f"✅ {code}偿债能力数据获取成功")
-            except Exception as e:
-                logger.debug(f"获取{code}偿债能力数据失败: {e}")
-
-            # 5. 获取现金流量数据
-            try:
-                cash_flow_data = await self._get_cash_flow_data(code, year, quarter)
-                if cash_flow_data:
-                    financial_data['cash_flow_data'] = cash_flow_data
-                    logger.debug(f"✅ {code}现金流量数据获取成功")
-            except Exception as e:
-                logger.debug(f"获取{code}现金流量数据失败: {e}")
-
-            if financial_data:
-                logger.info(f"✅ BaoStock财务数据获取成功: {code}, {len(financial_data)}个数据集")
-            else:
-                logger.warning(f"⚠️ BaoStock财务数据为空: {code}")
-
-            return financial_data
+            logger.warning(f"⚠️ BaoStock财务数据为空（已尝试{len(periods_to_try)}个季度）: {code}")
+            return {}
 
         except Exception as e:
             logger.error(f"❌ BaoStock获取{code}财务数据失败: {e}")
             return {}
+
+    async def _fetch_financial_for_period(self, code: str, year: int, quarter: int) -> Dict[str, Any]:
+        """获取指定季度的财务数据"""
+        financial_data = {}
+
+        # 1. 获取盈利能力数据
+        try:
+            profit_data = await self._get_profit_data(code, year, quarter)
+            if profit_data:
+                financial_data['profit_data'] = profit_data
+                logger.debug(f"✅ {code}盈利能力数据获取成功")
+        except Exception as e:
+            logger.debug(f"获取{code}盈利能力数据失败: {e}")
+
+        # 2. 获取营运能力数据
+        try:
+            operation_data = await self._get_operation_data(code, year, quarter)
+            if operation_data:
+                financial_data['operation_data'] = operation_data
+                logger.debug(f"✅ {code}营运能力数据获取成功")
+        except Exception as e:
+            logger.debug(f"获取{code}营运能力数据失败: {e}")
+
+        # 3. 获取成长能力数据
+        try:
+            growth_data = await self._get_growth_data(code, year, quarter)
+            if growth_data:
+                financial_data['growth_data'] = growth_data
+                logger.debug(f"✅ {code}成长能力数据获取成功")
+        except Exception as e:
+            logger.debug(f"获取{code}成长能力数据失败: {e}")
+
+        # 4. 获取偿债能力数据
+        try:
+            balance_data = await self._get_balance_data(code, year, quarter)
+            if balance_data:
+                financial_data['balance_data'] = balance_data
+                logger.debug(f"✅ {code}偿债能力数据获取成功")
+        except Exception as e:
+            logger.debug(f"获取{code}偿债能力数据失败: {e}")
+
+        # 5. 获取现金流量数据
+        try:
+            cash_flow_data = await self._get_cash_flow_data(code, year, quarter)
+            if cash_flow_data:
+                financial_data['cash_flow_data'] = cash_flow_data
+                logger.debug(f"✅ {code}现金流量数据获取成功")
+        except Exception as e:
+            logger.debug(f"获取{code}现金流量数据失败: {e}")
+
+        return financial_data
 
     async def _get_profit_data(self, code: str, year: int, quarter: int) -> Optional[Dict[str, Any]]:
         """获取盈利能力数据"""
