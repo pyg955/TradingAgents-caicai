@@ -182,15 +182,8 @@ class BaoStockProvider(BaseStockDataProvider):
             return False
 
         try:
-            # 异步测试登录
-            def test_login():
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
-                self.bs.logout()
-                return True
-
-            await asyncio.to_thread(test_login)
+            # 通过会话守卫测试登录（复用会话，不主动登出）
+            await asyncio.to_thread(self._run_with_session, lambda: True)
             logger.info("✅ BaoStock连接测试成功")
             return True
         except Exception as e:
@@ -205,12 +198,7 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             logger.info("📋 获取BaoStock股票列表（同步）...")
 
-            lg = self.bs.login()
-            if lg.error_code != '0':
-                logger.error(f"BaoStock登录失败: {lg.error_msg}")
-                return None
-
-            try:
+            def query():
                 rs = self.bs.query_stock_basic()
                 if rs.error_code != '0':
                     logger.error(f"BaoStock查询失败: {rs.error_msg}")
@@ -234,8 +222,7 @@ class BaoStockProvider(BaseStockDataProvider):
                 logger.info(f"✅ BaoStock股票列表获取成功: {len(df)}只股票")
                 return df
 
-            finally:
-                self.bs.logout()
+            return self._run_with_session(query)
 
         except Exception as e:
             logger.error(f"❌ BaoStock获取股票列表失败: {e}")
@@ -255,22 +242,18 @@ class BaoStockProvider(BaseStockDataProvider):
             logger.info("📋 获取BaoStock股票列表...")
             
             def fetch_stock_list():
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
-                
-                try:
+                def query():
                     rs = self.bs.query_stock_basic()
                     if rs.error_code != '0':
                         raise Exception(f"查询失败: {rs.error_msg}")
-                    
+
                     data_list = []
                     while (rs.error_code == '0') & rs.next():
                         data_list.append(rs.get_row_data())
-                    
+
                     return data_list, rs.fields
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
             
             data_list, fields = await asyncio.to_thread(fetch_stock_list)
             
@@ -366,11 +349,8 @@ class BaoStockProvider(BaseStockDataProvider):
 
             def fetch_valuation_data():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
 
-                try:
+                def query():
                     # 🔥 获取估值指标：peTTM, pbMRQ, psTTM, pcfNcfTTM
                     rs = self.bs.query_history_k_data_plus(
                         code=bs_code,
@@ -389,8 +369,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         data_list.append(rs.get_row_data())
 
                     return data_list, rs.fields
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
 
             data_list, fields = await asyncio.to_thread(fetch_valuation_data)
 
@@ -424,22 +404,19 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             def fetch_stock_info():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
-                
-                try:
+
+                def query():
                     rs = self.bs.query_stock_basic(code=bs_code)
                     if rs.error_code != '0':
                         return {"code": code, "name": f"股票{code}"}
-                    
+
                     data_list = []
                     while (rs.error_code == '0') & rs.next():
                         data_list.append(rs.get_row_data())
-                    
+
                     if not data_list:
                         return {"code": code, "name": f"股票{code}"}
-                    
+
                     row = data_list[0]
                     return {
                         "code": code,
@@ -448,8 +425,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         "industry": "未知",  # BaoStock基础信息不包含行业
                         "area": "未知"  # BaoStock基础信息不包含地区
                     }
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
             
             return await asyncio.to_thread(fetch_stock_info)
             
@@ -506,15 +483,12 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             def fetch_latest_kline():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
-                
-                try:
+
+                def query():
                     # 获取最近5天的数据
                     end_date = datetime.now().strftime('%Y-%m-%d')
                     start_date = (datetime.now() - timedelta(days=5)).strftime('%Y-%m-%d')
-                    
+
                     rs = self.bs.query_history_k_data_plus(
                         code=bs_code,
                         fields="date,code,open,high,low,close,preclose,volume,amount,pctChg",
@@ -523,17 +497,17 @@ class BaoStockProvider(BaseStockDataProvider):
                         frequency="d",
                         adjustflag="3"
                     )
-                    
+
                     if rs.error_code != '0':
                         return {}
-                    
+
                     data_list = []
                     while (rs.error_code == '0') & rs.next():
                         data_list.append(rs.get_row_data())
-                    
+
                     if not data_list:
                         return {}
-                    
+
                     # 取最新一条数据
                     latest_row = data_list[-1]
                     return {
@@ -548,8 +522,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         "change_percent": self._safe_float(latest_row[9]),
                         "change": self._safe_float(latest_row[5]) - self._safe_float(latest_row[6])
                     }
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
             
             return await asyncio.to_thread(fetch_latest_kline)
             
@@ -701,11 +675,8 @@ class BaoStockProvider(BaseStockDataProvider):
 
             def fetch_historical_data():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
 
-                try:
+                def query():
                     # 根据频率选择不同的字段（周线和月线支持的字段较少）
                     if bs_frequency == "d":
                         # 日线包含估值指标：peTTM(市盈率TTM)、pbMRQ(市净率MRQ)、psTTM(市销率TTM)
@@ -731,8 +702,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         data_list.append(rs.get_row_data())
 
                     return data_list, rs.fields
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
 
             data_list, fields = await asyncio.to_thread(fetch_historical_data)
 
@@ -879,11 +850,8 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             def fetch_profit_data():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
 
-                try:
+                def query():
                     rs = self.bs.query_profit_data(code=bs_code, year=year, quarter=quarter)
                     if rs.error_code != '0':
                         return None
@@ -893,8 +861,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         data_list.append(rs.get_row_data())
 
                     return data_list, rs.fields
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
 
             result = await asyncio.to_thread(fetch_profit_data)
             if not result or not result[0]:
@@ -913,11 +881,8 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             def fetch_operation_data():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
 
-                try:
+                def query():
                     rs = self.bs.query_operation_data(code=bs_code, year=year, quarter=quarter)
                     if rs.error_code != '0':
                         return None
@@ -927,8 +892,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         data_list.append(rs.get_row_data())
 
                     return data_list, rs.fields
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
 
             result = await asyncio.to_thread(fetch_operation_data)
             if not result or not result[0]:
@@ -947,11 +912,8 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             def fetch_growth_data():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
 
-                try:
+                def query():
                     rs = self.bs.query_growth_data(code=bs_code, year=year, quarter=quarter)
                     if rs.error_code != '0':
                         return None
@@ -961,8 +923,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         data_list.append(rs.get_row_data())
 
                     return data_list, rs.fields
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
 
             result = await asyncio.to_thread(fetch_growth_data)
             if not result or not result[0]:
@@ -981,11 +943,8 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             def fetch_balance_data():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
 
-                try:
+                def query():
                     rs = self.bs.query_balance_data(code=bs_code, year=year, quarter=quarter)
                     if rs.error_code != '0':
                         return None
@@ -995,8 +954,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         data_list.append(rs.get_row_data())
 
                     return data_list, rs.fields
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
 
             result = await asyncio.to_thread(fetch_balance_data)
             if not result or not result[0]:
@@ -1015,11 +974,8 @@ class BaoStockProvider(BaseStockDataProvider):
         try:
             def fetch_cash_flow_data():
                 bs_code = self._to_baostock_code(code)
-                lg = self.bs.login()
-                if lg.error_code != '0':
-                    raise Exception(f"登录失败: {lg.error_msg}")
 
-                try:
+                def query():
                     rs = self.bs.query_cash_flow_data(code=bs_code, year=year, quarter=quarter)
                     if rs.error_code != '0':
                         return None
@@ -1029,8 +985,8 @@ class BaoStockProvider(BaseStockDataProvider):
                         data_list.append(rs.get_row_data())
 
                     return data_list, rs.fields
-                finally:
-                    self.bs.logout()
+
+                return self._run_with_session(query)
 
             result = await asyncio.to_thread(fetch_cash_flow_data)
             if not result or not result[0]:
