@@ -63,12 +63,15 @@ class AgentState(MessagesState):
         str, "Report from the News Researcher of current world affairs"
     ]
     fundamentals_report: Annotated[str, "Report from the Fundamentals Researcher"]
+    chanlun_report: Annotated[str, "Report from the Chanlun Analyst"]
+    chanlun_data: Annotated[dict, "Structured czsc chart data for frontend rendering"]
 
     # 🔧 死循环修复: 工具调用计数器
     market_tool_call_count: Annotated[int, "Market analyst tool call counter"]
     news_tool_call_count: Annotated[int, "News analyst tool call counter"]
     sentiment_tool_call_count: Annotated[int, "Social media analyst tool call counter"]
     fundamentals_tool_call_count: Annotated[int, "Fundamentals analyst tool call counter"]
+    chanlun_tool_call_count: Annotated[int, "Chanlun analyst tool call counter"]
 
     # researcher team discussion step
     investment_debate_state: Annotated[
