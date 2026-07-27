@@ -1506,6 +1506,7 @@ class SimpleAnalysisService:
                     'sentiment_report',
                     'news_report',
                     'fundamentals_report',
+                    'chanlun_report',
                     'investment_plan',
                     'trader_investment_plan',
                     'final_trade_decision'
@@ -1525,6 +1526,12 @@ class SimpleAnalysisService:
                         logger.info(f"📊 [REPORTS] 提取报告: {field} - 长度: {len(value.strip())}")
                     else:
                         logger.debug(f"⚠️ [REPORTS] 跳过报告: {field} - 内容为空或太短")
+
+                # 提取缠论图表数据
+                chanlun_data = state.get('chanlun_data', {}) if isinstance(state, dict) else getattr(state, 'chanlun_data', {})
+                if chanlun_data:
+                    reports['chanlun_data'] = chanlun_data
+                    logger.info(f"📊 [REPORTS] 提取缠论图表数据: {len(chanlun_data)} 项")
 
                 # 处理研究团队辩论状态报告
                 if hasattr(state, 'investment_debate_state') or (isinstance(state, dict) and 'investment_debate_state' in state):
@@ -2379,6 +2386,7 @@ class SimpleAnalysisService:
                         'sentiment_report',
                         'news_report',
                         'fundamentals_report',
+                        'chanlun_report',
                         'investment_plan',
                         'trader_investment_plan',
                         'final_trade_decision'
@@ -2395,6 +2403,12 @@ class SimpleAnalysisService:
 
                         if isinstance(value, str) and len(value.strip()) > 10:  # 只保存有实际内容的报告
                             reports[field] = value.strip()
+
+                    # 提取缠论图表数据
+                    chanlun_data = state.get('chanlun_data', {}) if isinstance(state, dict) else getattr(state, 'chanlun_data', {})
+                    if chanlun_data:
+                        reports['chanlun_data'] = chanlun_data
+                        logger.info(f"📊 [REPORTS] 提取缠论图表数据: {len(chanlun_data)} 项")
 
                     # 处理研究团队辩论状态报告
                     if hasattr(state, 'investment_debate_state') or (isinstance(state, dict) and 'investment_debate_state' in state):

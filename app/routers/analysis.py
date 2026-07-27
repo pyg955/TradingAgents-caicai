@@ -409,6 +409,7 @@ async def get_task_result(
                         'sentiment_report',
                         'news_report',
                         'fundamentals_report',
+                        'chanlun_report',
                         'investment_plan',
                         'trader_investment_plan',
                         'final_trade_decision'
@@ -419,6 +420,11 @@ async def get_task_result(
                         value = state.get(field, "")
                         if isinstance(value, str) and len(value.strip()) > 10:
                             reports[field] = value.strip()
+
+                    # 提取缠论图表数据
+                    chanlun_data = state.get('chanlun_data', {})
+                    if chanlun_data:
+                        reports['chanlun_data'] = chanlun_data
 
                     # 处理研究团队辩论状态报告
                     investment_debate_state = state.get('investment_debate_state', {})
