@@ -649,6 +649,11 @@ class TradingAgentsGraph:
                     self.toolkit.get_china_fundamentals,
                 ]
             ),
+            "chanlun": ToolNode(
+                [
+                    self.toolkit.get_chanlun_analysis,
+                ]
+            ),
         }
 
     def propagate(self, company_name, trade_date, progress_callback=None, task_id=None):

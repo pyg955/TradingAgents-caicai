@@ -18,6 +18,7 @@ from tradingagents.agents import (
     create_risky_debator,
     create_safe_debator,
     create_social_media_analyst,
+    create_chanlun_analyst,
     create_trader,
 )
 from tradingagents.agents.utils.agent_states import AgentState
@@ -149,6 +150,13 @@ class GraphSetup:
             )
             delete_nodes["fundamentals"] = create_msg_delete()
             tool_nodes["fundamentals"] = self.tool_nodes["fundamentals"]
+
+        if "chanlun" in selected_analysts:
+            analyst_nodes["chanlun"] = create_chanlun_analyst(
+                self.quick_thinking_llm, self.toolkit
+            )
+            delete_nodes["chanlun"] = create_msg_delete()
+            tool_nodes["chanlun"] = self.tool_nodes["chanlun"]
 
         # Create researcher and manager nodes
         bull_researcher_node = create_bull_researcher(
