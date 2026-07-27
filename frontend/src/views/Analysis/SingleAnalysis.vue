@@ -148,14 +148,6 @@
                   </div>
                 </div>
 
-                <!-- A股提示 -->
-                <el-alert
-                  v-if="analysisForm.market === 'A股'"
-                  title="A股市场暂不支持社媒分析（国内数据源限制）"
-                  type="info"
-                  :closable="false"
-                  style="margin-top: 12px"
-                />
               </div>
 
 
@@ -1286,6 +1278,7 @@ const getAnalysisReports = (data: any) => {
     { key: 'fundamentals_report', title: '💰 基本面分析', category: '分析师团队' },
     { key: 'market_report', title: '📈 市场技术分析', category: '分析师团队' },
     { key: 'news_report', title: '📰 新闻事件分析', category: '分析师团队' },
+    { key: 'chanlun_report', title: '🌀 缠论分析', category: '分析师团队' },
     { key: 'sentiment_report', title: '💭 市场情绪分析', category: '分析师团队' },
 
     // 兼容旧格式
@@ -1321,6 +1314,7 @@ const getReportIcon = (title: string) => {
     '📈 市场技术分析': '📈',
     '💰 基本面分析': '💰',
     '📰 新闻事件分析': '📰',
+    '🌀 缠论分析': '🌀',
     '💭 市场情绪分析': '💭',
     '📋 投资建议': '📋',
     '🔬 研究团队决策': '🔬',
@@ -1342,6 +1336,7 @@ const getReportDescription = (title: string) => {
     '📈 市场技术分析': '技术指标、价格趋势、支撑阻力位分析',
     '💰 基本面分析': '财务数据、估值水平、盈利能力分析',
     '📰 新闻事件分析': '相关新闻事件、市场动态影响分析',
+    '🌀 缠论分析': '缠论笔/段/中枢/买卖点分析',
     '💭 市场情绪分析': '投资者情绪、社交媒体情绪指标',
     '📋 投资建议': '具体投资策略、仓位管理建议',
     '🔬 研究团队决策': '多头/空头研究员辩论分析，研究经理综合决策',

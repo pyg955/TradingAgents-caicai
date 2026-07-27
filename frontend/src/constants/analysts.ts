@@ -31,6 +31,12 @@ export const ANALYSTS: Analyst[] = [
     icon: 'Document'
   },
   {
+    id: 'chanlun',
+    name: '缠论分析师',
+    description: '基于缠论分析笔、段、中枢和买卖点',
+    icon: 'Histogram'
+  },
+  {
     id: 'social',
     name: '社媒分析师',
     description: '分析社交媒体情绪、投资者心理和舆论导向',
@@ -68,6 +74,7 @@ export const ANALYST_NAME_TO_ID_MAP: Record<string, string> = {
   '市场分析师': 'market',
   '基本面分析师': 'fundamentals',
   '新闻分析师': 'news',
+  '缠论分析师': 'chanlun',
   '社媒分析师': 'social'
 }
 
