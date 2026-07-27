@@ -19,6 +19,7 @@ _EXPORTS: Dict[str, Tuple[str, str]] = {
     "create_market_analyst": ("tradingagents.agents.analysts.market_analyst", "create_market_analyst"),
     "create_news_analyst": ("tradingagents.agents.analysts.news_analyst", "create_news_analyst"),
     "create_social_media_analyst": ("tradingagents.agents.analysts.social_media_analyst", "create_social_media_analyst"),
+    "create_chanlun_analyst": ("tradingagents.agents.analysts.chanlun_analyst", "create_chanlun_analyst"),
     "create_risky_debator": ("tradingagents.agents.risk_mgmt.aggresive_debator", "create_risky_debator"),
     "create_safe_debator": ("tradingagents.agents.risk_mgmt.conservative_debator", "create_safe_debator"),
     "create_neutral_debator": ("tradingagents.agents.risk_mgmt.neutral_debator", "create_neutral_debator"),
@@ -44,6 +45,7 @@ __all__ = [
     "create_risk_manager",
     "create_safe_debator",
     "create_social_media_analyst",
+    "create_chanlun_analyst",
     "create_trader",
 ]
 
