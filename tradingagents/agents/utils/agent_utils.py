@@ -6,6 +6,7 @@ from langchain_core.messages import RemoveMessage
 from langchain_core.tools import tool
 from datetime import date, timedelta, datetime
 import functools
+import json as _json
 import pandas as pd
 import os
 from dateutil.relativedelta import relativedelta
@@ -1149,6 +1150,225 @@ class Toolkit:
             error_msg = f"统一市场数据工具执行失败: {str(e)}"
             logger.error(f"❌ [统一市场工具] {error_msg}")
             return error_msg
+
+    @tool
+    @log_tool_call(tool_name="get_chanlun_analysis", log_args=True)
+    def get_chanlun_analysis(self, ticker: str, start_date: str, end_date: str) -> str:
+        """获取股票的缠论分析结果，包括笔、线段、中枢、买卖点、背驰等深度分析。
+
+        Args:
+            ticker: 股票代码
+            start_date: 开始日期（YYYY-MM-DD）
+            end_date: 结束日期（YYYY-MM-DD）
+
+        Returns:
+            JSON字符串，包含 summary（Markdown摘要）和 chart_data（结构化图表数据）
+        """
+        try:
+            from czsc.analyze import CZSC
+            from czsc.objects import RawBar
+            import pandas as pd
+            from datetime import datetime, timedelta
+
+            logger.info(f"🌀 [缠论分析] 开始分析: {ticker}, {start_date} ~ {end_date}")
+
+            # 计算日期范围（默认取最近365天）
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+            start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+            if (end_dt - start_dt).days < 60:
+                start_dt = end_dt - timedelta(days=365)
+
+            # 获取K线数据
+            from tradingagents.utils.stock_utils import StockUtils
+            market_info = StockUtils.get_market_info(ticker)
+
+            klines = self._get_kline_dataframe(ticker, start_dt.strftime("%Y-%m-%d"), end_date, market_info)
+
+            if klines is None or len(klines) < 10:
+                return _json.dumps({
+                    "summary": "## 缠论分析摘要\n\nK线数据不足，无法进行缠论分析。至少需要10根K线。",
+                    "chart_data": {}
+                }, ensure_ascii=False)
+
+            # 转换为 czsc RawBar 列表
+            bars = []
+            for _, row in klines.iterrows():
+                bar = RawBar(
+                    symbol=ticker,
+                    dt=pd.to_datetime(row['date']),
+                    open=float(row['open']),
+                    close=float(row['close']),
+                    high=float(row['high']),
+                    low=float(row['low']),
+                    vol=float(row.get('vol', row.get('volume', 0))),
+                )
+                bars.append(bar)
+
+            # 创建 CZSC 对象，自动完成笔/段/中枢/买卖点分析
+            c = CZSC(bars)
+
+            # 提取笔列表
+            bi_list = []
+            for bi in c.bi_list:
+                bi_list.append({
+                    "start_dt": str(bi.fx_a.dt),
+                    "end_dt": str(bi.fx_b.dt),
+                    "direction": "up" if bi.direction.value == 1 else "down",
+                    "high": float(bi.high),
+                    "low": float(bi.low),
+                })
+
+            # 提取线段列表
+            segment_list = []
+            if hasattr(c, 'seg_list') and c.seg_list:
+                for seg in c.seg_list:
+                    segment_list.append({
+                        "start_dt": str(seg.fx_a.dt),
+                        "end_dt": str(seg.fx_b.dt),
+                        "direction": "up" if seg.direction.value == 1 else "down",
+                        "bi_count": len(seg.bi_list) if hasattr(seg, 'bi_list') else 0,
+                    })
+
+            # 提取中枢列表
+            zs_list = []
+            if hasattr(c, 'zs_list') and c.zs_list:
+                for zs in c.zs_list:
+                    zs_list.append({
+                        "start_dt": str(getattr(zs, 'sdt', zs.start_dt if hasattr(zs, 'start_dt') else '')),
+                        "end_dt": str(getattr(zs, 'edt', zs.end_dt if hasattr(zs, 'end_dt') else '')),
+                        "zg": float(zs.zg),
+                        "zd": float(zs.zd),
+                        "zz": float(zs.zg + zs.zd) / 2,
+                    })
+
+            # 提取买卖点列表
+            bs_list = []
+            if hasattr(c, 'finished_bs') and c.finished_bs:
+                for bs in c.finished_bs:
+                    bs_list.append({
+                        "dt": str(bs.dt),
+                        "type": str(bs.type.value) if hasattr(bs.type, 'value') else str(bs.type),
+                        "price": float(bs.price),
+                        "info": str(getattr(bs, 'info', '')),
+                    })
+
+            # 背驰检测
+            divergence = {"detected": False, "type": None, "description": "无背驰信号"}
+            if hasattr(c, 'bi_list') and len(c.bi_list) >= 4:
+                last_bi = c.bi_list[-1]
+                prev_bi = c.bi_list[-3] if len(c.bi_list) >= 3 else None
+                if prev_bi and last_bi.direction.value != prev_bi.direction.value:
+                    last_power = abs(float(last_bi.high) - float(last_bi.low))
+                    prev_power = abs(float(prev_bi.high) - float(prev_bi.low))
+                    if prev_power > 0 and last_power < prev_power * 0.7:
+                        divergence = {
+                            "detected": True,
+                            "type": "趋势背驰",
+                            "description": f"最近一笔力度({last_power:.2f})明显弱于前同向笔({prev_power:.2f})，存在背驰信号"
+                        }
+
+            # 走势分类
+            trend_type = "盘整"
+            if len(bi_list) >= 2:
+                last_two = bi_list[-2:]
+                if last_two[-1]["direction"] == "up" and last_two[-1]["high"] > last_two[-2]["high"]:
+                    trend_type = "上涨趋势"
+                elif last_two[-1]["direction"] == "down" and last_two[-1]["low"] < last_two[-2]["low"]:
+                    trend_type = "下跌趋势"
+
+            # 构建 chart_data
+            klines_data = []
+            for _, row in klines.iterrows():
+                klines_data.append({
+                    "date": str(row['date']),
+                    "open": float(row['open']),
+                    "high": float(row['high']),
+                    "low": float(row['low']),
+                    "close": float(row['close']),
+                    "vol": float(row.get('vol', row.get('volume', 0))),
+                })
+
+            chart_data = {
+                "klines": klines_data,
+                "bi_list": bi_list,
+                "segment_list": segment_list,
+                "zs_list": zs_list,
+                "bs_list": bs_list,
+                "divergence": divergence,
+                "trend_type": trend_type,
+            }
+
+            # 构建 summary
+            summary_parts = [
+                f"## 缠论分析摘要\n",
+                f"**走势类型**: {trend_type}\n",
+            ]
+            if zs_list:
+                last_zs = zs_list[-1]
+                summary_parts.append(f"**当前中枢**: [{last_zs['zd']:.2f}, {last_zs['zg']:.2f}]\n")
+            if bs_list:
+                last_bs = bs_list[-1]
+                summary_parts.append(f"**最新买卖点**: {last_bs['type']}（价格: {last_bs['price']:.2f}）\n")
+            summary_parts.append(f"**背驰状态**: {divergence['description']}\n")
+            summary_parts.append(f"**笔数量**: {len(bi_list)}\n")
+            summary_parts.append(f"**线段数量**: {len(segment_list)}\n")
+            summary_parts.append(f"**中枢数量**: {len(zs_list)}\n")
+
+            summary = "".join(summary_parts)
+
+            logger.info(f"🌀 [缠论分析] 分析完成: 笔={len(bi_list)}, 段={len(segment_list)}, 中枢={len(zs_list)}, 买卖点={len(bs_list)}")
+
+            return _json.dumps({
+                "summary": summary,
+                "chart_data": chart_data
+            }, ensure_ascii=False)
+
+        except ImportError:
+            logger.error("❌ [缠论分析] czsc 库未安装")
+            return _json.dumps({
+                "summary": "## 缠论分析摘要\n\nczsc 库未安装，缠论分析暂不可用。请运行 `pip install czsc` 安装。",
+                "chart_data": {}
+            }, ensure_ascii=False)
+        except Exception as e:
+            logger.error(f"❌ [缠论分析] 分析失败: {e}")
+            import traceback
+            traceback.print_exc()
+            return _json.dumps({
+                "summary": f"## 缠论分析摘要\n\n缠论分析失败: {str(e)}",
+                "chart_data": {}
+            }, ensure_ascii=False)
+
+    def _get_kline_dataframe(self, ticker: str, start_date: str, end_date: str, market_info: dict):
+        """获取K线数据的 DataFrame 格式"""
+        try:
+            if market_info['is_china']:
+                import akshare as ak
+                # AKShare stock_zh_a_hist 需要 YYYYMMDD 格式日期
+                df = ak.stock_zh_a_hist(
+                    symbol=ticker,
+                    period="daily",
+                    start_date=start_date.replace('-', ''),
+                    end_date=end_date.replace('-', ''),
+                    adjust="qfq"
+                )
+                if df is not None and len(df) > 0:
+                    col_map = {'日期': 'date', '开盘': 'open', '收盘': 'close',
+                               '最高': 'high', '最低': 'low', '成交量': 'vol'}
+                    df = df.rename(columns=col_map)
+                    return df
+            elif market_info['is_us']:
+                import yfinance as yf
+                stock = yf.Ticker(ticker)
+                df = stock.history(start=start_date, end=end_date)
+                if df is not None and len(df) > 0:
+                    df = df.reset_index()
+                    df = df.rename(columns={'Date': 'date', 'Open': 'open', 'Close': 'close',
+                                           'High': 'high', 'Low': 'low', 'Volume': 'vol'})
+                    return df
+            return None
+        except Exception as e:
+            logger.error(f"❌ [缠论分析] 获取K线数据失败: {e}")
+            return None
 
     @staticmethod
     @tool
