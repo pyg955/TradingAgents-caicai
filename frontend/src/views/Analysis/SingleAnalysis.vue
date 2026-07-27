@@ -621,6 +621,12 @@
                           <div v-else class="no-content">
                             <el-empty description="暂无内容" />
                           </div>
+
+                          <!-- 缠论图表 -->
+                          <div v-if="report.title === '🌀 缠论分析' && analysisResults?.chanlun_data" class="chanlun-chart-container">
+                            <h4 style="margin: 16px 0 8px;">📊 缠论结构图</h4>
+                            <div ref="chanlunChartRef" style="width: 100%; height: 500px;"></div>
+                          </div>
                         </div>
                       </el-tab-pane>
                     </el-tabs>
@@ -679,9 +685,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted, computed, h } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed, h, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, ElInputNumber } from 'element-plus'
+import * as echarts from 'echarts'
 import {
   Document,
   TrendCharts,
@@ -1307,6 +1314,96 @@ const getAnalysisReports = (data: any) => {
 
   return reports
 }
+
+// ============ 缠论图表渲染 ============
+const chanlunChartRef = ref<HTMLElement | null>(null)
+
+const renderChanlunChart = (chartData: any) => {
+  if (!chanlunChartRef.value || !chartData || !chartData.klines) return
+
+  const chart = echarts.init(chanlunChartRef.value)
+
+  const klines = chartData.klines || []
+  const biList = chartData.bi_list || []
+  const bsList = chartData.bs_list || []
+
+  const dates = klines.map((k: any) => k.date)
+  const ohlc = klines.map((k: any) => [k.open, k.close, k.low, k.high])
+  const volumes = klines.map((k: any) => k.vol)
+
+  // 笔的连线数据
+  const biLines: any[] = []
+  biList.forEach((bi: any) => {
+    const startIdx = dates.indexOf(bi.start_dt.split(' ')[0])
+    const endIdx = dates.indexOf(bi.end_dt.split(' ')[0])
+    if (startIdx >= 0 && endIdx >= 0) {
+      biLines.push([
+        { coord: [startIdx, bi.direction === 'up' ? bi.low : bi.high] },
+        { coord: [endIdx, bi.direction === 'up' ? bi.high : bi.low] }
+      ])
+    }
+  })
+
+  // 买卖点散点
+  const bsPoints: any[] = []
+  bsList.forEach((bs: any) => {
+    const idx = dates.indexOf(bs.dt.split(' ')[0])
+    if (idx >= 0) {
+      bsPoints.push({
+        value: [idx, bs.price],
+        itemStyle: { color: bs.type.includes('买') ? '#ff4d4f' : '#52c41a' },
+        label: { show: true, formatter: bs.type, position: 'top' }
+      })
+    }
+  })
+
+  const option = {
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    legend: { data: ['K线', '成交量'] },
+    grid: [
+      { left: '10%', right: '5%', top: '5%', height: '55%' },
+      { left: '10%', right: '5%', top: '68%', height: '20%' }
+    ],
+    xAxis: [
+      { type: 'category', data: dates, scale: true, boundaryGap: false, axisLine: { onZero: false } },
+      { type: 'category', gridIndex: 1, data: dates, scale: true, boundaryGap: false }
+    ],
+    yAxis: [
+      { scale: true, splitArea: { show: true } },
+      { gridIndex: 1, splitNumber: 2 }
+    ],
+    series: [
+      {
+        name: 'K线',
+        type: 'candlestick',
+        data: ohlc,
+        itemStyle: {
+          color: '#ef232a',
+          color0: '#14b143',
+          borderColor: '#ef232a',
+          borderColor0: '#14b143'
+        },
+        markPoint: { data: bsPoints },
+        markLine: { data: biLines, symbol: ['none', 'none'], lineStyle: { color: '#999', width: 1 } }
+      },
+      {
+        name: '成交量',
+        type: 'bar',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: volumes
+      }
+    ]
+  }
+
+  chart.setOption(option)
+}
+
+watch(() => analysisResults.value, (val) => {
+  if (val?.chanlun_data) {
+    nextTick(() => renderChanlunChart(val.chanlun_data))
+  }
+}, { deep: true })
 
 // 获取报告图标
 const getReportIcon = (title: string) => {
@@ -2173,7 +2270,6 @@ const applyRecommendedModels = () => {
 }
 
 // 监听分析深度变化
-import { watch } from 'vue'
 watch(() => analysisForm.researchDepth, () => {
   checkModelSuitability()
 })
@@ -3315,6 +3411,15 @@ onMounted(async () => {
   border-radius: 12px;
   border: 1px solid var(--el-border-color);
   box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+/* 缠论图表容器 */
+.chanlun-chart-container {
+  margin-top: 16px;
+  padding: 16px;
+  background: #fafafa;
+  border-radius: 8px;
+  border: 1px solid #e8e8e8;
 }
 
 /* 报告内容样式增强 */
