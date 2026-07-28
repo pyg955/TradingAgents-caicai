@@ -1775,10 +1775,16 @@ class Toolkit:
                     except Exception as mg_err:
                         logger.warning(f"⚠️ [缠论分析] MongoDB 缓存查询失败: {mg_err}")
 
-                # ========== 2. BaoStock 直连（支持日/周/月/分钟）==========
+                # ========== 2. BaoStock 直连（支持日/周/月）==========
                 bs_df = Toolkit._fetch_from_baostock(ticker, start_date, end_date, freq)
                 if bs_df is not None:
                     return bs_df
+
+                # ========== 3. AKShare 降级（BaoStock 被拉黑或不可用时）==========
+                logger.info(f"📊 [缠论分析] BaoStock 失败，尝试 AKShare 降级: {ticker}, freq={freq}")
+                ak_df = Toolkit._fetch_daily_from_akshare(ticker, start_date, end_date, freq)
+                if ak_df is not None:
+                    return ak_df
                 return None
             elif market_info['is_us']:
                 import yfinance as yf
@@ -1825,6 +1831,54 @@ class Toolkit:
             return resampled
         except Exception as e:
             logger.warning(f"⚠️ [缠论分析] 重采样失败: {e}")
+            return None
+
+    @staticmethod
+    def _fetch_daily_from_akshare(ticker: str, start_date: str, end_date: str, freq: str):
+        """通过 AKShare 获取日/周/月K线数据（BaoStock 降级数据源）。
+
+        Args:
+            ticker: 股票代码
+            start_date: 开始日期（YYYY-MM-DD）
+            end_date: 结束日期（YYYY-MM-DD）
+            freq: 周期 D/W/M
+
+        Returns:
+            DataFrame 或 None，列含 date/open/high/low/close/vol/amount
+        """
+        try:
+            import akshare as ak
+            s = str(ticker).strip().upper()
+            if s.endswith('.SH') or s.endswith('.SZ'):
+                code6 = s.split('.')[0]
+            else:
+                code6 = s[:6].zfill(6)
+
+            freq_map = {"D": "daily", "W": "weekly", "M": "monthly"}
+            period = freq_map.get(freq, "daily")
+
+            df = ak.stock_zh_a_hist(symbol=code6, period=period, start_date=start_date.replace("-", ""), end_date=end_date.replace("-", ""), adjust="qfq")
+            if df is None or len(df) == 0:
+                return None
+
+            # AKShare 返回列名：日期,开盘,收盘,最高,最低,成交量,成交额,...
+            rename_map = {
+                "日期": "date", "开盘": "open", "收盘": "close",
+                "最高": "high", "最低": "low", "成交量": "vol", "成交额": "amount",
+            }
+            df = df.rename(columns={k: v for k, v in rename_map.items() if k in df.columns})
+
+            # 确保数值列
+            for col in ['open', 'high', 'low', 'close', 'vol', 'amount']:
+                if col in df.columns:
+                    df[col] = pd.to_numeric(df[col], errors='coerce')
+
+            if len(df) > 0:
+                logger.info(f"📊 [缠论分析] AKShare {freq}K线成功: {code6}, {len(df)} 条")
+                return df
+            return None
+        except Exception as e:
+            logger.warning(f"⚠️ [缠论分析] AKShare 日K线失败: {e}")
             return None
 
     @staticmethod
