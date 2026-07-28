@@ -1151,123 +1151,299 @@ class Toolkit:
             logger.error(f"❌ [统一市场工具] {error_msg}")
             return error_msg
 
+    @staticmethod
     @tool
     @log_tool_call(tool_name="get_chanlun_analysis", log_args=True)
-    def get_chanlun_analysis(self, ticker: str, start_date: str, end_date: str) -> str:
-        """获取股票的缠论分析结果，包括笔、线段、中枢、买卖点、背驰等深度分析。
+    def get_chanlun_analysis(ticker: str, start_date: str, end_date: str, freq: str = "D") -> str:
+        """获取股票的缠论分析结果，包括笔、分型、中枢、买卖点信号、背驰等深度分析。
+
+        基于 czsc 0.10.12 API，集成信号函数库。
 
         Args:
             ticker: 股票代码
             start_date: 开始日期（YYYY-MM-DD）
             end_date: 结束日期（YYYY-MM-DD）
+            freq: K线周期，可选值：D(日)、W(周)、M(月)、F120(120分钟)、F60(60分钟)、F30(30分钟)、F15(15分钟)、F5(5分钟)
 
         Returns:
             JSON字符串，包含 summary（Markdown摘要）和 chart_data（结构化图表数据）
         """
         try:
-            from czsc.analyze import CZSC
-            from czsc.objects import RawBar
+            import czsc
+            from czsc import CZSC, RawBar, Freq, Direction
+            from czsc.core import Mark
+            from czsc.utils.sig import get_zs_seq
+            from czsc.signals import (
+                cxt_first_buy_V221126, cxt_first_sell_V221126,
+                cxt_third_buy_V230228, cxt_second_bs_V230320,
+                cxt_bi_end_V230104, cxt_bi_status_V230101,
+                cxt_bi_base_V230228, cxt_bi_trend_V230824,
+                cxt_three_bi_V230618, cxt_five_bi_V230619,
+                cxt_seven_bi_V230620, cxt_nine_bi_V230621,
+                tas_macd_bc_V221201, tas_macd_first_bs_V221201,
+                tas_macd_second_bs_V221201, tas_boll_bc_V221118,
+            )
             import pandas as pd
             from datetime import datetime, timedelta
 
-            logger.info(f"🌀 [缠论分析] 开始分析: {ticker}, {start_date} ~ {end_date}")
+            # 周期映射
+            freq_map = {
+                "D": Freq.D, "W": Freq.W, "M": Freq.M,
+                "F120": Freq.F120, "F60": Freq.F60, "F30": Freq.F30,
+                "F15": Freq.F15, "F5": Freq.F5,
+            }
+            freq_enum = freq_map.get(freq, Freq.D)
+            freq_label = {"D": "日K", "W": "周K", "M": "月K",
+                          "F120": "120分钟", "F60": "60分钟", "F30": "30分钟",
+                          "F15": "15分钟", "F5": "5分钟"}.get(freq, "日K")
 
-            # 计算日期范围（默认取最近365天）
+            logger.info(f"🌀 [缠论分析] 开始分析: {ticker}, {start_date} ~ {end_date}, 周期={freq_label}")
+
+            # 严格使用用户指定的日期范围，不再自动扩展
             end_dt = datetime.strptime(end_date, "%Y-%m-%d")
             start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-            if (end_dt - start_dt).days < 60:
-                start_dt = end_dt - timedelta(days=365)
 
             # 获取K线数据
             from tradingagents.utils.stock_utils import StockUtils
             market_info = StockUtils.get_market_info(ticker)
 
-            klines = self._get_kline_dataframe(ticker, start_dt.strftime("%Y-%m-%d"), end_date, market_info)
+            klines = Toolkit._get_kline_dataframe(ticker, start_dt.strftime("%Y-%m-%d"), end_date, market_info, freq=freq)
 
-            if klines is None or len(klines) < 10:
+            if klines is None or len(klines) < 3:
                 return _json.dumps({
-                    "summary": "## 缠论分析摘要\n\nK线数据不足，无法进行缠论分析。至少需要10根K线。",
+                    "summary": f"## 缠论分析摘要\n\nK线数据不足（{freq_label}仅 {len(klines) if klines is not None else 0} 根），无法进行缠论分析。至少需要3根K线。",
                     "chart_data": {}
                 }, ensure_ascii=False)
 
             # 转换为 czsc RawBar 列表
             bars = []
-            for _, row in klines.iterrows():
+            for bar_id, (_, row) in enumerate(klines.iterrows()):
+                volume = float(row.get('vol', row.get('volume', 0)))
                 bar = RawBar(
                     symbol=ticker,
+                    id=bar_id,
                     dt=pd.to_datetime(row['date']),
+                    freq=freq_enum,
                     open=float(row['open']),
                     close=float(row['close']),
                     high=float(row['high']),
                     low=float(row['low']),
-                    vol=float(row.get('vol', row.get('volume', 0))),
+                    vol=volume,
+                    amount=float(row.get('amount', 0)),
                 )
                 bars.append(bar)
 
-            # 创建 CZSC 对象，自动完成笔/段/中枢/买卖点分析
+            # 创建 CZSC 对象，自动完成笔/分型/中枢分析
             c = CZSC(bars)
 
-            # 提取笔列表
+            # ========== 提取笔列表（含丰富力度指标） ==========
             bi_list = []
             for bi in c.bi_list:
+                is_up = bi.direction == Direction.Up
                 bi_list.append({
                     "start_dt": str(bi.fx_a.dt),
                     "end_dt": str(bi.fx_b.dt),
-                    "direction": "up" if bi.direction.value == 1 else "down",
+                    "direction": "up" if is_up else "down",
                     "high": float(bi.high),
                     "low": float(bi.low),
+                    "power": float(bi.power),
+                    "power_price": float(bi.power_price),
+                    "change": float(bi.change),
+                    "slope": float(bi.slope),
+                    "angle": float(bi.angle),
+                    "length": int(bi.length),
+                    "rsq": float(getattr(bi, 'rsq', 0)),
+                    "snr": float(getattr(bi, 'SNR', 0)),
                 })
 
-            # 提取线段列表
-            segment_list = []
-            if hasattr(c, 'seg_list') and c.seg_list:
-                for seg in c.seg_list:
-                    segment_list.append({
-                        "start_dt": str(seg.fx_a.dt),
-                        "end_dt": str(seg.fx_b.dt),
-                        "direction": "up" if seg.direction.value == 1 else "down",
-                        "bi_count": len(seg.bi_list) if hasattr(seg, 'bi_list') else 0,
-                    })
+            # ========== 提取分型列表 ==========
+            fx_list = []
+            for fx in c.fx_list:
+                fx_list.append({
+                    "dt": str(fx.dt),
+                    "mark": "top" if fx.mark == Mark.G else "bottom",
+                    "high": float(fx.high),
+                    "low": float(fx.low),
+                    "fx": float(fx.fx),
+                    "power": str(fx.power_str),
+                })
 
-            # 提取中枢列表
+            # ========== 提取中枢列表 ==========
+            zs_seq = get_zs_seq(c.bi_list)
             zs_list = []
-            if hasattr(c, 'zs_list') and c.zs_list:
-                for zs in c.zs_list:
-                    zs_list.append({
-                        "start_dt": str(getattr(zs, 'sdt', zs.start_dt if hasattr(zs, 'start_dt') else '')),
-                        "end_dt": str(getattr(zs, 'edt', zs.end_dt if hasattr(zs, 'end_dt') else '')),
-                        "zg": float(zs.zg),
-                        "zd": float(zs.zd),
-                        "zz": float(zs.zg + zs.zd) / 2,
-                    })
+            for zs in zs_seq:
+                zs_list.append({
+                    "start_dt": str(zs.sdt),
+                    "end_dt": str(zs.edt),
+                    "zg": float(zs.zg),
+                    "zd": float(zs.zd),
+                    "zz": float((zs.zg + zs.zd) / 2),
+                    "gg": float(zs.gg),
+                    "dd": float(zs.dd),
+                    "sdir": "up" if zs.sdir == Direction.Up else "down",
+                    "edir": "up" if zs.edir == Direction.Up else "down",
+                    "is_valid": bool(zs.is_valid),
+                })
 
-            # 提取买卖点列表
-            bs_list = []
-            if hasattr(c, 'finished_bs') and c.finished_bs:
-                for bs in c.finished_bs:
-                    bs_list.append({
-                        "dt": str(bs.dt),
-                        "type": str(bs.type.value) if hasattr(bs.type, 'value') else str(bs.type),
-                        "price": float(bs.price),
-                        "info": str(getattr(bs, 'info', '')),
-                    })
+            # ========== 信号分析（买卖点 + 背驰 + 笔形态） ==========
+            signal_specs = [
+                ("一买", cxt_first_buy_V221126),
+                ("一卖", cxt_first_sell_V221126),
+                ("二买卖", cxt_second_bs_V230320),
+                ("三买", cxt_third_buy_V230228),
+                ("笔结束", cxt_bi_end_V230104),
+                ("笔状态", cxt_bi_status_V230101),
+                ("笔基础", cxt_bi_base_V230228),
+                ("笔趋势", cxt_bi_trend_V230824),
+                ("三笔形态", cxt_three_bi_V230618),
+                ("五笔形态", cxt_five_bi_V230619),
+                ("七笔形态", cxt_seven_bi_V230620),
+                ("九笔形态", cxt_nine_bi_V230621),
+                ("MACD背驰", tas_macd_bc_V221201),
+                ("MACD一买卖", tas_macd_first_bs_V221201),
+                ("MACD二买卖", tas_macd_second_bs_V221201),
+                ("BOLL背驰", tas_boll_bc_V221118),
+            ]
 
-            # 背驰检测
-            divergence = {"detected": False, "type": None, "description": "无背驰信号"}
-            if hasattr(c, 'bi_list') and len(c.bi_list) >= 4:
-                last_bi = c.bi_list[-1]
-                prev_bi = c.bi_list[-3] if len(c.bi_list) >= 3 else None
-                if prev_bi and last_bi.direction.value != prev_bi.direction.value:
+            def _is_signal_active(sig_val: str) -> bool:
+                """判断信号是否为活跃/有意义状态。
+
+                czsc 信号值格式：{状态描述}_{标签}，例如：
+                - 其他_任意_任意_0 → 无任何模式（不活跃）
+                - 向下_延伸_任意_0 → 当前为向下延伸状态（活跃，虽然末尾是 _0）
+                - 一买_任意_任意_1 → 一买信号触发（活跃）
+                - 死叉_任意_任意_0 → MACD 死叉状态（活跃）
+
+                判断规则：
+                1. 末尾标签非 _0 → 信号触发，活跃
+                2. 前缀不是 "其他" → 有具体状态描述，活跃
+                3. 其他情况 → 不活跃
+                """
+                if not sig_val:
+                    return False
+                # 末尾标签非 _0 → 明确触发的信号
+                parts = sig_val.rsplit('_', 1)
+                if len(parts) == 2 and parts[1] != '0':
+                    return True
+                # 前缀不是 "其他" → 有具体状态描述（如"向下延伸"、"死叉"）
+                if not sig_val.startswith('其他') and sig_val != '0':
+                    return True
+                return False
+
+            # 扫描最近 N 根 K 线的信号，找出最新状态和最近触发记录
+            scan_window = 20  # 扫描最近 20 根 K 线
+            signals = []
+            active_signals = []
+            for name, func in signal_specs:
+                current_sig_val = None
+                current_sig_key = None
+                recent_active_val = None
+                recent_active_di = None
+                try:
+                    # 获取当前最新状态（di=1）
+                    s = func(c, di=1)
+                    if s:
+                        current_sig_key = list(s.keys())[0]
+                        current_sig_val = str(list(s.values())[0])
+                    # 扫描最近 scan_window 根 K 线，找出最近的活跃信号
+                    for di in range(1, scan_window + 1):
+                        try:
+                            s2 = func(c, di=di)
+                            if s2:
+                                v = str(list(s2.values())[0])
+                                if _is_signal_active(v):
+                                    recent_active_val = v
+                                    recent_active_di = di
+                                    break
+                        except Exception:
+                            continue
+                except Exception:
+                    pass
+
+                if current_sig_val:
+                    is_active = _is_signal_active(current_sig_val)
+                    # 计算最近触发日期（用于前端在图上标记）
+                    trigger_date = None
+                    if recent_active_di and len(klines) >= recent_active_di:
+                        trigger_idx = len(klines) - recent_active_di
+                        trigger_date = str(klines.iloc[trigger_idx]['date'])[:10]
+                    sig_info = {
+                        "name": name,
+                        "key": current_sig_key,
+                        "value": current_sig_val,
+                        "active": is_active,
+                        "recent_active_value": recent_active_val,
+                        "recent_active_di": recent_active_di,  # 距今多少根K线
+                        "trigger_date": trigger_date,  # 最近触发日期
+                    }
+                    signals.append(sig_info)
+                    if is_active:
+                        active_signals.append({
+                            "name": name,
+                            "value": current_sig_val,
+                            "recent_active_di": recent_active_di,
+                            "trigger_date": trigger_date,
+                        })
+                    elif recent_active_val:
+                        # 当前不活跃但最近触发过
+                        active_signals.append({
+                            "name": f"{name}(近{recent_active_di}日)",
+                            "value": recent_active_val,
+                            "recent_active_di": recent_active_di,
+                            "trigger_date": trigger_date,
+                        })
+
+            # ========== 背驰检测（力度 + MACD信号） ==========
+            # 同时记录背驰段对应的笔索引，便于前端在图上标记
+            divergence = {
+                "detected": False, "type": None, "description": "无背驰信号",
+                "bi_indices": [],  # 形成背驰的笔索引（在 bi_list 中的下标）
+                "trigger_date": None,  # 背驰触发日期
+            }
+            if len(c.bi_list) >= 4:
+                last_bi_idx = len(c.bi_list) - 1
+                prev_bi_idx = last_bi_idx - 2  # 同向笔（隔一笔）
+                last_bi = c.bi_list[last_bi_idx]
+                prev_bi = c.bi_list[prev_bi_idx] if prev_bi_idx >= 0 else None
+                if prev_bi and last_bi.direction == prev_bi.direction:
                     last_power = abs(float(last_bi.high) - float(last_bi.low))
                     prev_power = abs(float(prev_bi.high) - float(prev_bi.low))
                     if prev_power > 0 and last_power < prev_power * 0.7:
                         divergence = {
                             "detected": True,
-                            "type": "趋势背驰",
-                            "description": f"最近一笔力度({last_power:.2f})明显弱于前同向笔({prev_power:.2f})，存在背驰信号"
+                            "type": "力度背驰",
+                            "description": f"最近同向笔力度({last_power:.2f})弱于前笔({prev_power:.2f})，存在背驰",
+                            "bi_indices": [prev_bi_idx, last_bi_idx],
+                            "trigger_date": str(last_bi.fx_b.dt)[:10],
+                        }
+            # MACD 背驰信号
+            for sig in active_signals:
+                if '背驰' in sig['name'] or 'BC' in sig['value'].upper():
+                    if not divergence["detected"]:
+                        # 根据 di 计算触发日期
+                        trigger_date = None
+                        if sig.get('recent_active_di') and len(klines) >= sig['recent_active_di']:
+                            trigger_idx = len(klines) - sig['recent_active_di']
+                            trigger_date = str(klines.iloc[trigger_idx]['date'])[:10]
+                        divergence = {
+                            "detected": True,
+                            "type": "MACD背驰",
+                            "description": f"{sig['name']}: {sig['value']}",
+                            "bi_indices": divergence.get("bi_indices", []),
+                            "trigger_date": trigger_date,
                         }
 
-            # 走势分类
+            # ========== 未完成笔 ==========
+            ubi_info = None
+            if c.ubi:
+                ubi = c.ubi
+                ubi_info = {
+                    "direction": "up" if ubi.get("direction") == Direction.Up else "down",
+                    "high": float(ubi.get("high", 0)),
+                    "low": float(ubi.get("low", 0)),
+                }
+
+            # ========== 走势分类 ==========
             trend_type = "盘整"
             if len(bi_list) >= 2:
                 last_two = bi_list[-2:]
@@ -1276,7 +1452,22 @@ class Toolkit:
                 elif last_two[-1]["direction"] == "down" and last_two[-1]["low"] < last_two[-2]["low"]:
                     trend_type = "下跌趋势"
 
-            # 构建 chart_data
+            # ========== 计算 MACD ==========
+            close_prices = klines['close'].astype(float).reset_index(drop=True)
+            ema12 = close_prices.ewm(span=12, adjust=False).mean()
+            ema26 = close_prices.ewm(span=26, adjust=False).mean()
+            dif = ema12 - ema26
+            dea = dif.ewm(span=9, adjust=False).mean()
+            macd_hist = (dif - dea) * 2
+            macd_data = []
+            for i in range(len(klines)):
+                macd_data.append({
+                    "dif": round(float(dif.iloc[i]), 4) if not pd.isna(dif.iloc[i]) else 0,
+                    "dea": round(float(dea.iloc[i]), 4) if not pd.isna(dea.iloc[i]) else 0,
+                    "macd": round(float(macd_hist.iloc[i]), 4) if not pd.isna(macd_hist.iloc[i]) else 0,
+                })
+
+            # ========== 构建 chart_data ==========
             klines_data = []
             for _, row in klines.iterrows():
                 klines_data.append({
@@ -1288,35 +1479,70 @@ class Toolkit:
                     "vol": float(row.get('vol', row.get('volume', 0))),
                 })
 
+            # 实际数据的日期范围（便于前端展示给用户）
+            actual_start_date = str(klines['date'].min())[:10]
+            actual_end_date = str(klines['date'].max())[:10]
+
             chart_data = {
                 "klines": klines_data,
                 "bi_list": bi_list,
-                "segment_list": segment_list,
+                "fx_list": fx_list,
                 "zs_list": zs_list,
-                "bs_list": bs_list,
+                "signals": signals,
+                "active_signals": active_signals,
                 "divergence": divergence,
                 "trend_type": trend_type,
+                "ubi": ubi_info,
+                "last_bi_extend": bool(c.last_bi_extend),
+                "czsc_version": czsc.__version__,
+                "freq": freq,
+                "freq_label": freq_label,
+                "macd": macd_data,
+                "actual_start_date": actual_start_date,
+                "actual_end_date": actual_end_date,
             }
 
-            # 构建 summary
+            # ========== 构建 summary ==========
             summary_parts = [
                 f"## 缠论分析摘要\n",
-                f"**走势类型**: {trend_type}\n",
+                f"**走势类型**: {trend_type}\n\n",
             ]
+            if ubi_info:
+                summary_parts.append(f"**未完成笔**: {'↑' if ubi_info['direction'] == 'up' else '↓'} "
+                                     f"[{ubi_info['low']:.2f} ~ {ubi_info['high']:.2f}]\n")
+            if c.last_bi_extend:
+                summary_parts.append(f"**最后一笔延伸中**\n")
+            summary_parts.append(f"\n### 笔分析\n")
+            summary_parts.append(f"- 笔数量: {len(bi_list)}\n")
+            summary_parts.append(f"- 分型数量: {len(fx_list)}\n")
+            if bi_list:
+                last_bi = bi_list[-1]
+                summary_parts.append(f"- 最后一笔: {'↑' if last_bi['direction'] == 'up' else '↓'} "
+                                     f"力度={last_bi['power']:.2f} 斜率={last_bi['slope']:.4f} "
+                                     f"角度={last_bi['angle']:.1f}° 涨跌幅={last_bi['change']:.2%}\n")
+
+            summary_parts.append(f"\n### 中枢分析\n")
+            summary_parts.append(f"- 中枢数量: {len(zs_list)}\n")
             if zs_list:
                 last_zs = zs_list[-1]
-                summary_parts.append(f"**当前中枢**: [{last_zs['zd']:.2f}, {last_zs['zg']:.2f}]\n")
-            if bs_list:
-                last_bs = bs_list[-1]
-                summary_parts.append(f"**最新买卖点**: {last_bs['type']}（价格: {last_bs['price']:.2f}）\n")
-            summary_parts.append(f"**背驰状态**: {divergence['description']}\n")
-            summary_parts.append(f"**笔数量**: {len(bi_list)}\n")
-            summary_parts.append(f"**线段数量**: {len(segment_list)}\n")
-            summary_parts.append(f"**中枢数量**: {len(zs_list)}\n")
+                summary_parts.append(f"- 最新中枢: [{last_zs['zd']:.2f}, {last_zs['zg']:.2f}]"
+                                     f" 中轴={last_zs['zz']:.2f}\n")
+
+            summary_parts.append(f"\n### 信号分析\n")
+            if active_signals:
+                summary_parts.append(f"- 活跃信号: {len(active_signals)} 个\n")
+                for sig in active_signals:
+                    summary_parts.append(f"  - **{sig['name']}**: {sig['value']}\n")
+            else:
+                summary_parts.append(f"- 无活跃信号\n")
+
+            summary_parts.append(f"\n### 背驰检测\n")
+            summary_parts.append(f"- {divergence['description']}\n")
 
             summary = "".join(summary_parts)
 
-            logger.info(f"🌀 [缠论分析] 分析完成: 笔={len(bi_list)}, 段={len(segment_list)}, 中枢={len(zs_list)}, 买卖点={len(bs_list)}")
+            logger.info(f"🌀 [缠论分析] 分析完成: 笔={len(bi_list)}, 分型={len(fx_list)}, "
+                        f"中枢={len(zs_list)}, 信号={len(active_signals)}/{len(signals)}")
 
             return _json.dumps({
                 "summary": summary,
@@ -1338,36 +1564,314 @@ class Toolkit:
                 "chart_data": {}
             }, ensure_ascii=False)
 
-    def _get_kline_dataframe(self, ticker: str, start_date: str, end_date: str, market_info: dict):
-        """获取K线数据的 DataFrame 格式"""
+    @staticmethod
+    def _fetch_from_baostock(ticker: str, start_date: str, end_date: str, freq: str):
+        """通过 BaoStock 直连获取 K 线数据。支持日/周/月/5分/15分/30分/60分。
+
+        Returns:
+            DataFrame 或 None
+        """
+        try:
+            # 先做 TCP 端口可达性检测，避免 baostock.login() 在端口不可达时
+            # 抛出混乱错误（WinError 10057 / error_code=10002007）
+            import socket as _socket
+            import baostock.common.contants as _bs_cons
+            bs_host = _bs_cons.BAOSTOCK_SERVER_IP
+            bs_port = _bs_cons.BAOSTOCK_SERVER_PORT
+            try:
+                _s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+                _s.settimeout(5)
+                _s.connect((bs_host, bs_port))
+                _s.close()
+            except Exception as _ne:
+                logger.warning(
+                    f"⚠️ [缠论分析] BaoStock 服务器 {bs_host}:{bs_port} 不可达: {_ne}。"
+                    f"跳过 BaoStock 查询。"
+                )
+                return None
+
+            import baostock as bs
+            s = str(ticker).strip().upper()
+            if s.endswith('.SH') or s.endswith('.SZ'):
+                code, exch = s.split('.')
+                bs_code = f"{'sh' if exch == 'SH' else 'sz'}.{code}"
+            elif s.startswith('6'):
+                bs_code = f"sh.{s[:6]}"
+            else:
+                bs_code = f"sz.{s[:6]}"
+
+            # BaoStock frequency 映射
+            bs_freq_map = {"D": "d", "W": "w", "M": "m",
+                           "F5": "5", "F15": "15", "F30": "30",
+                           "F60": "60", "F120": "60"}
+            bs_freq = bs_freq_map.get(freq, "d")
+
+            lg = bs.login()
+            if lg.error_code != '0':
+                raise Exception(f"BaoStock登录失败: {lg.error_msg}")
+            try:
+                rs = bs.query_history_k_data_plus(
+                    code=bs_code,
+                    fields="date,code,open,high,low,close,volume,amount",
+                    start_date=start_date,
+                    end_date=end_date,
+                    frequency=bs_freq,
+                    adjustflag="2"
+                )
+                if rs.error_code != '0':
+                    raise Exception(f"BaoStock查询失败: {rs.error_msg}")
+
+                data_list = []
+                while (rs.error_code == '0') & rs.next():
+                    data_list.append(rs.get_row_data())
+
+                if data_list:
+                    df = pd.DataFrame(data_list, columns=rs.fields)
+                    for col in ['open', 'high', 'low', 'close', 'volume', 'amount']:
+                        if col in df.columns:
+                            df[col] = pd.to_numeric(df[col], errors='coerce')
+                    if 'volume' in df.columns:
+                        df = df.rename(columns={'volume': 'vol'})
+                    logger.info(f"📊 [缠论分析] BaoStock 直连成功: {bs_code} freq={bs_freq}, {len(df)} 条")
+                    return df
+                else:
+                    logger.warning(f"⚠️ [缠论分析] BaoStock 无数据: {bs_code} freq={bs_freq}")
+                    return None
+            finally:
+                bs.logout()
+        except Exception as bs_err:
+            logger.warning(f"⚠️ [缠论分析] BaoStock 直连失败: {bs_err}")
+            return None
+
+    @staticmethod
+    def _get_kline_dataframe(ticker: str, start_date: str, end_date: str, market_info: dict, freq: str = "D"):
+        """获取K线数据的 DataFrame 格式
+
+        数据源优先级（按项目约定）：
+        1. MongoDB 缓存（tradingagents.stock_daily_quotes，最稳定，所有实时数据源失败时的保底）
+        2. BaoStock 直连（支持日/周/月/5分/15分/30分/60分）
+        3. AKShare 兜底
+
+        对于周K/月K：先取日K数据，再聚合重采样。
+        对于分钟K：跳过 MongoDB 缓存，直接走 BaoStock 分钟数据。
+
+        注意：MongoDB 缓存仅有日K数据。若返回数据未覆盖用户指定日期范围，
+        会尝试用 BaoStock 补全。
+        """
         try:
             if market_info['is_china']:
-                import akshare as ak
-                # AKShare stock_zh_a_hist 需要 YYYYMMDD 格式日期
-                df = ak.stock_zh_a_hist(
-                    symbol=ticker,
-                    period="daily",
-                    start_date=start_date.replace('-', ''),
-                    end_date=end_date.replace('-', ''),
-                    adjust="qfq"
-                )
-                if df is not None and len(df) > 0:
-                    col_map = {'日期': 'date', '开盘': 'open', '收盘': 'close',
-                               '最高': 'high', '最低': 'low', '成交量': 'vol'}
-                    df = df.rename(columns=col_map)
-                    return df
+                # 分钟级 K 线：直接走 BaoStock，不查 MongoDB 缓存（缓存只有日K）
+                is_minute_freq = freq in ("F5", "F15", "F30", "F60", "F120")
+
+                # ========== 1. MongoDB 缓存直查（仅日/周/月K）==========
+                if not is_minute_freq:
+                    try:
+                        from pymongo import MongoClient
+                        code6 = str(ticker).strip()[:6].zfill(6)
+                        mongo_host = os.environ.get("MONGODB_HOST", "localhost")
+                        mongo_port = int(os.environ.get("MONGODB_PORT", "27017"))
+                        mongo_user = os.environ.get("MONGODB_USERNAME", "")
+                        mongo_pass = os.environ.get("MONGODB_PASSWORD", "")
+
+                        if mongo_user and mongo_pass:
+                            uri = f"mongodb://{mongo_user}:{mongo_pass}@{mongo_host}:{mongo_port}/"
+                        else:
+                            uri = f"mongodb://{mongo_host}:{mongo_port}/"
+
+                        client = MongoClient(uri, serverSelectionTimeoutMS=3000)
+                        db = client["tradingagents"]
+                        coll = db["stock_daily_quotes"]
+
+                        query = {
+                            "symbol": code6,
+                            "trade_date": {"$gte": start_date, "$lte": end_date},
+                        }
+                        docs = list(coll.find(query, {"_id": 0}).sort("trade_date", 1))
+                        client.close()
+
+                        if docs:
+                            df = pd.DataFrame(docs)
+                            # 按 trade_date 去重（同日多数据源时保留 akshare，因其数据更全）
+                            if "data_source" in df.columns:
+                                df['_src_rank'] = df["data_source"].map(
+                                    {"akshare": 0, "baostock": 1, "tushare": 2}
+                                ).fillna(9).astype(int)
+                                df = df.sort_values(["trade_date", "_src_rank"])
+                                df = df.drop_duplicates(subset=["trade_date"], keep="first")
+                                df = df.drop(columns=["_src_rank"])
+
+                            # 标准化列名
+                            rename_map = {"trade_date": "date", "volume": "vol"}
+                            df = df.rename(columns={k: v for k, v in rename_map.items() if k in df.columns})
+
+                            # 确保数值列
+                            for col in ["open", "high", "low", "close", "vol", "amount"]:
+                                if col in df.columns:
+                                    df[col] = pd.to_numeric(df[col], errors="coerce")
+
+                            # 检查数据范围是否完整覆盖用户指定区间
+                            actual_start = str(df['date'].min())[:10]
+                            actual_end = str(df['date'].max())[:10]
+                            range_complete = (actual_start <= start_date) and (actual_end >= end_date)
+
+                            # 周K/月K：从日K聚合重采样
+                            if freq in ("W", "M"):
+                                df = Toolkit._resample_kline(df, freq)
+                                if df is not None and len(df) > 0:
+                                    logger.info(f"📊 [缠论分析] MongoDB 日K聚合为{freq}: {code6}, {len(df)} 条 ({actual_start} ~ {actual_end})")
+                                    if range_complete:
+                                        return df
+                                    # 数据范围不完整，尝试 BaoStock 补全
+                                    logger.info(f"📊 [缠论分析] MongoDB 数据范围不完整({actual_start}~{actual_end})，尝试 BaoStock 补全")
+                                    bs_df = Toolkit._fetch_from_baostock(ticker, start_date, end_date, freq)
+                                    if bs_df is not None and len(bs_df) >= len(df):
+                                        logger.info(f"📊 [缠论分析] BaoStock 补全成功: {len(bs_df)} 条")
+                                        return bs_df
+                                    logger.info(f"📊 [缠论分析] BaoStock 补全失败，使用 MongoDB 数据")
+                                    return df
+                            else:
+                                logger.info(f"📊 [缠论分析] MongoDB 缓存获取成功: {code6}, {len(df)} 条 ({actual_start} ~ {actual_end})")
+                                if range_complete:
+                                    return df
+                                # 数据范围不完整，尝试 BaoStock 补全
+                                logger.info(f"📊 [缠论分析] MongoDB 数据范围不完整({actual_start}~{actual_end} vs 用户要求 {start_date}~{end_date})，尝试 BaoStock 补全")
+                                bs_df = Toolkit._fetch_from_baostock(ticker, start_date, end_date, freq)
+                                if bs_df is not None and len(bs_df) > len(df):
+                                    logger.info(f"📊 [缠论分析] BaoStock 数据更完整: {len(bs_df)} 条")
+                                    return bs_df
+                                logger.info(f"📊 [缠论分析] BaoStock 数据不完整，使用 MongoDB 数据")
+                                return df
+                        else:
+                            logger.warning(f"⚠️ [缠论分析] MongoDB 缓存无数据: {code6}")
+                    except Exception as mg_err:
+                        logger.warning(f"⚠️ [缠论分析] MongoDB 缓存查询失败: {mg_err}")
+
+                # ========== 2. BaoStock 直连（支持日/周/月/分钟）==========
+                bs_df = Toolkit._fetch_from_baostock(ticker, start_date, end_date, freq)
+                if bs_df is not None:
+                    return bs_df
+                return None
             elif market_info['is_us']:
                 import yfinance as yf
                 stock = yf.Ticker(ticker)
-                df = stock.history(start=start_date, end=end_date)
+                interval_map = {"D": "1d", "W": "1wk", "M": "1mo",
+                                "F60": "60m", "F30": "30m", "F15": "15m", "F5": "5m"}
+                interval = interval_map.get(freq, "1d")
+                df = stock.history(start=start_date, end=end_date, interval=interval)
                 if df is not None and len(df) > 0:
                     df = df.reset_index()
-                    df = df.rename(columns={'Date': 'date', 'Open': 'open', 'Close': 'close',
+                    df = df.rename(columns={'Date': 'date', 'Datetime': 'date',
+                                           'Open': 'open', 'Close': 'close',
                                            'High': 'high', 'Low': 'low', 'Volume': 'vol'})
                     return df
             return None
         except Exception as e:
             logger.error(f"❌ [缠论分析] 获取K线数据失败: {e}")
+            return None
+
+    @staticmethod
+    def _resample_kline(df: pd.DataFrame, freq: str) -> pd.DataFrame:
+        """将日K线数据重采样为周K或月K"""
+        try:
+            if 'date' not in df.columns:
+                return None
+            df = df.copy()
+            df['date'] = pd.to_datetime(df['date'])
+            df = df.set_index('date')
+            # 重采样规则（pandas 2.2+ 使用 ME 替代 M）
+            rule = "W-FRI" if freq == "W" else "ME"
+            agg = {
+                'open': 'first',
+                'high': 'max',
+                'low': 'min',
+                'close': 'last',
+            }
+            if 'vol' in df.columns:
+                agg['vol'] = 'sum'
+            if 'amount' in df.columns:
+                agg['amount'] = 'sum'
+            resampled = df.resample(rule).agg(agg).dropna(subset=['open', 'close'])
+            resampled = resampled.reset_index()
+            resampled['date'] = resampled['date'].dt.strftime('%Y-%m-%d')
+            return resampled
+        except Exception as e:
+            logger.warning(f"⚠️ [缠论分析] 重采样失败: {e}")
+            return None
+
+    @staticmethod
+    def _resample_5min_kline(df_5min: pd.DataFrame, target_freq: str) -> pd.DataFrame:
+        """将5分钟K线数据重采样为15/30/60/120分钟K线。
+
+        按 A 股交易时段（09:30-11:30, 13:00-15:00）分组聚合，
+        确保不跨午休合并。锚点对齐主流行情终端。
+
+        Args:
+            df_5min: 5分钟K线数据，需包含 date 列（含时间）
+            target_freq: 目标周期，F15/F30/F60/F120
+
+        Returns:
+            重采样后的 DataFrame，date 列为字符串格式
+        """
+        try:
+            if df_5min is None or len(df_5min) == 0:
+                return None
+            if 'date' not in df_5min.columns:
+                return None
+
+            df = df_5min.copy()
+            df['date'] = pd.to_datetime(df['date'])
+            df = df.sort_values('date').reset_index(drop=True)
+
+            # 提取交易日和时间段标记
+            df['trade_day'] = df['date'].dt.date
+            df['hour'] = df['date'].dt.hour
+
+            # 标记上午/下午 session：09:30-11:30 为上午，13:00-15:00 为下午
+            df['session'] = df.apply(
+                lambda r: 'am' if r['hour'] < 12 else 'pm', axis=1
+            )
+
+            # 每根5分钟K线在当日 session 内的序号（从0开始）
+            df['session_seq'] = df.groupby(['trade_day', 'session']).cumcount()
+
+            # 目标周期包含的5分钟根数
+            period_map = {"F15": 3, "F30": 6, "F60": 12, "F120": 24}
+            period_size = period_map.get(target_freq, 3)
+            # 每个目标周期桶的编号
+            df['bucket'] = df['session_seq'] // period_size
+
+            # 聚合
+            agg = {
+                'open': 'first',
+                'high': 'max',
+                'low': 'min',
+                'close': 'last',
+            }
+            if 'vol' in df.columns:
+                agg['vol'] = 'sum'
+            if 'amount' in df.columns:
+                agg['amount'] = 'sum'
+
+            grouped = df.groupby(['trade_day', 'session', 'bucket']).agg(agg).reset_index()
+
+            # 取每根目标K线的结束时间：该桶最后一根5分钟K线的 date
+            last_dates = df.groupby(['trade_day', 'session', 'bucket'])['date'].max().reset_index()
+            last_dates = last_dates.rename(columns={'date': 'date'})
+
+            result = grouped.merge(last_dates, on=['trade_day', 'session', 'bucket'])
+            cols = ['date', 'open', 'high', 'low', 'close']
+            if 'vol' in grouped.columns:
+                cols.append('vol')
+            if 'amount' in grouped.columns:
+                cols.append('amount')
+            result = result[cols]
+            result = result.sort_values('date').reset_index(drop=True)
+            result['date'] = result['date'].dt.strftime('%Y-%m-%d %H:%M:%S')
+
+            logger.info(f" [缠论分析] 5分钟重采样为{target_freq}: {len(result)} 条")
+            return result
+        except Exception as e:
+            logger.warning(f" [缠论分析] 5分钟重采样失败: {e}")
             return None
 
     @staticmethod
