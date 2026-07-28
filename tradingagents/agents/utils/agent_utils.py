@@ -1660,8 +1660,37 @@ class Toolkit:
         """
         try:
             if market_info['is_china']:
-                # 分钟级 K 线：直接走 BaoStock，不查 MongoDB 缓存（缓存只有日K）
+                # 分钟级 K 线：实时拉取5分钟数据并按需重采样，不查 MongoDB 缓存（缓存只有日K）
                 is_minute_freq = freq in ("F5", "F15", "F30", "F60", "F120")
+
+                if is_minute_freq:
+                    # ========== 分钟K：实时拉取5分钟数据，重采样为目标周期 ==========
+                    # 始终请求5分钟原始数据（最近15个自然日）
+                    from datetime import datetime as _dt, timedelta as _td
+                    fetch_end = _dt.now().strftime("%Y-%m-%d")
+                    fetch_start = (_dt.now() - _td(days=15)).strftime("%Y-%m-%d")
+
+                    df_5min = Toolkit._fetch_from_baostock(ticker, fetch_start, fetch_end, "F5")
+                    if df_5min is None or len(df_5min) < 3:
+                        # BaoStock 失败（可能被拉黑），降级到 AKShare
+                        logger.info(f"📊 [缠论分析] BaoStock 5分钟K线失败，尝试 AKShare 降级: {ticker}")
+                        df_5min = Toolkit._fetch_5min_from_akshare(ticker, fetch_start, fetch_end)
+                    if df_5min is None or len(df_5min) < 3:
+                        logger.warning(f"⚠️ [缠论分析] 5分钟K线数据不足: {ticker}")
+                        return None
+
+                    logger.info(f"📊 [缠论分析] 获取5分钟K线成功: {ticker}, {len(df_5min)} 条")
+
+                    # F5 直接返回，其他周期重采样
+                    if freq == "F5":
+                        return df_5min
+
+                    df_resampled = Toolkit._resample_5min_kline(df_5min, freq)
+                    if df_resampled is not None and len(df_resampled) >= 3:
+                        return df_resampled
+
+                    logger.warning(f"⚠️ [缠论分析] 重采样为{freq}失败或数据不足")
+                    return None
 
                 # ========== 1. MongoDB 缓存直查（仅日/周/月K）==========
                 if not is_minute_freq:
@@ -1799,6 +1828,52 @@ class Toolkit:
             return None
 
     @staticmethod
+    def _fetch_5min_from_akshare(ticker: str, start_date: str, end_date: str):
+        """通过 AKShare 获取5分钟K线数据（BaoStock 降级数据源）。
+
+        Args:
+            ticker: 股票代码
+            start_date: 开始日期（YYYY-MM-DD）
+            end_date: 结束日期（YYYY-MM-DD）
+
+        Returns:
+            DataFrame 或 None，列含 date/open/high/low/close/vol/amount
+        """
+        try:
+            import akshare as ak
+            s = str(ticker).strip().upper()
+            if s.endswith('.SH') or s.endswith('.SZ'):
+                code6 = s.split('.')[0]
+            else:
+                code6 = s[:6].zfill(6)
+
+            df = ak.stock_zh_a_minute(symbol=code6, period="5", adjust="qfq")
+            if df is None or len(df) == 0:
+                return None
+
+            # AKShare 返回的列名为 day, open, high, low, close, volume, amount
+            rename_map = {"day": "date", "volume": "vol"}
+            df = df.rename(columns={k: v for k, v in rename_map.items() if k in df.columns})
+
+            # 筛选日期范围
+            if 'date' in df.columns:
+                df['date'] = df['date'].astype(str)
+                df = df[(df['date'] >= start_date) & (df['date'] <= end_date + " 23:59:59")]
+
+            # 确保数值列
+            for col in ['open', 'high', 'low', 'close', 'vol', 'amount']:
+                if col in df.columns:
+                    df[col] = pd.to_numeric(df[col], errors='coerce')
+
+            if len(df) > 0:
+                logger.info(f"📊 [缠论分析] AKShare 5分钟K线成功: {code6}, {len(df)} 条")
+                return df
+            return None
+        except Exception as e:
+            logger.warning(f"⚠️ [缠论分析] AKShare 5分钟K线失败: {e}")
+            return None
+
+    @staticmethod
     def _resample_5min_kline(df_5min: pd.DataFrame, target_freq: str) -> pd.DataFrame:
         """将5分钟K线数据重采样为15/30/60/120分钟K线。
 
@@ -1868,10 +1943,10 @@ class Toolkit:
             result = result.sort_values('date').reset_index(drop=True)
             result['date'] = result['date'].dt.strftime('%Y-%m-%d %H:%M:%S')
 
-            logger.info(f" [缠论分析] 5分钟重采样为{target_freq}: {len(result)} 条")
+            logger.info(f"📊 [缠论分析] 5分钟重采样为{target_freq}: {len(result)} 条")
             return result
         except Exception as e:
-            logger.warning(f" [缠论分析] 5分钟重采样失败: {e}")
+            logger.warning(f"⚠️ [缠论分析] 5分钟重采样失败: {e}")
             return None
 
     @staticmethod
