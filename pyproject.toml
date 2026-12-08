@@ -60,6 +60,7 @@ dependencies = [
     # 数据处理和分析
     "pandas>=2.3.0",
     "plotly>=5.0.0",
+    "czsc>=0.10.0",  # czsc 0.10.12+ 混合架构（Rust + Python）
 
     # 网络爬虫和解析
     "curl-cffi>=0.6.0",  # 模拟真实浏览器TLS指纹，绕过反爬虫检测

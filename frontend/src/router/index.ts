@@ -66,6 +66,11 @@ const routes: RouteRecordRaw[] = [
         name: 'BatchAnalysis',
         component: () => import('@/views/Analysis/BatchAnalysis.vue')
       },
+      {
+        path: 'chanlun',
+        name: 'ChanlunAnalysis',
+        component: () => import('@/views/Analysis/ChanlunAnalysis.vue')
+      },
 
     ]
   },

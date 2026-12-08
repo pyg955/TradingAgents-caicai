@@ -155,7 +155,7 @@ import TaskReportDialog from '@/components/Global/TaskReportDialog.vue'
 const router = useRouter()
 const route = useRoute()
 
-const activeTab = ref<'running'|'completed'|'failed'|'all'>('running')
+const activeTab = ref<'running'|'completed'|'failed'|'all'>('all')
 const loading = ref(false)
 const keyword = ref('')
 const currentPage = ref(1)
@@ -163,9 +163,26 @@ const pageSize = ref(20)
 const total = ref(0)
 const list = ref<any[]>([])
 const selectedRows = ref<any[]>([])
+// 默认时间范围：前后3天，共7天（使用本地日期格式化，避免 toISOString 的 UTC 时区偏移）
+const formatLocalDate = (d: Date): string => {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+const getDefaultDateRange = (): string[] => {
+  const today = new Date()
+  const offset = (days: number) => {
+    const d = new Date(today)
+    d.setDate(d.getDate() + days)
+    return formatLocalDate(d)
+  }
+  return [offset(-3), offset(3)]
+}
+
 // 筛选与统计
 const filters = ref<{ dateRange: string[]; market: string; status: string; stock: string }>({
-  dateRange: [], market: '', status: '', stock: ''
+  dateRange: getDefaultDateRange(), market: '', status: '', stock: ''
 })
 const stats = ref({ total: 0, completed: 0, failed: 0, uniqueStocks: 0 })
 
@@ -310,7 +327,7 @@ const loadList = async () => {
 
 // 查询/重置
 const applyFilters = () => { currentPage.value = 1; loadList() }
-const resetFilters = () => { filters.value = { dateRange: [], market: '', status: '', stock: '' }; currentPage.value = 1; loadList() }
+const resetFilters = () => { filters.value = { dateRange: getDefaultDateRange(), market: '', status: '', stock: '' }; currentPage.value = 1; loadList() }
 
 // 报告弹窗状态
 const reportVisible = ref(false)

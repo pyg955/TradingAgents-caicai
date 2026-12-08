@@ -297,6 +297,13 @@ export const analysisApi = {
     }>
   }> {
     return request.get('/api/analysis/stats', { params })
+  },
+
+  // 独立缠论分析（不走AI工作流）
+  chanlunAnalysis(ticker: string, startDate?: string, endDate?: string, freq?: string): Promise<ApiResponse<{ summary: string; chart_data: any }>> {
+    return request.get('/api/analysis/chanlun', {
+      params: { ticker, start_date: startDate, end_date: endDate, freq }
+    })
   }
 }
 

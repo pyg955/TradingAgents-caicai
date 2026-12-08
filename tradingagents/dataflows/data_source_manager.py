@@ -276,6 +276,8 @@ class DataSourceManager:
                 result = self._get_tushare_fundamentals(symbol)
             elif self.current_source == ChinaDataSource.AKSHARE:
                 result = self._get_akshare_fundamentals(symbol)
+            elif self.current_source == ChinaDataSource.BAOSTOCK:
+                result = self._get_baostock_fundamentals(symbol)
             else:
                 # 其他数据源暂不支持基本面数据，生成基本分析
                 result = self._generate_fundamentals_analysis(symbol)
@@ -1986,6 +1988,142 @@ class DataSourceManager:
             logger.error(f"❌ 格式化财务数据失败: {e}")
             return f"❌ 格式化{symbol}财务数据失败: {e}"
 
+    def _get_baostock_fundamentals(self, symbol: str) -> str:
+        """从 BaoStock 获取基本面数据（收入、净利润增速、经营现金流、ROE等）"""
+        logger.debug(f"📊 [BaoStock] 获取基本面数据: symbol={symbol}")
+
+        try:
+            from .providers.china.baostock import get_baostock_provider
+            provider = get_baostock_provider()
+
+            financial_data = self._run_async_coro(provider.get_financial_data(symbol))
+
+            if not financial_data:
+                logger.warning(f"⚠️ [BaoStock] 未获取到{symbol}的财务数据，降级到其他数据源")
+                return self._try_fallback_fundamentals(symbol)
+
+            # 解析各数据集
+            profit_data = financial_data.get('profit_data', {})
+            growth_data = financial_data.get('growth_data', {})
+            cash_flow_data = financial_data.get('cash_flow_data', {})
+            balance_data = financial_data.get('balance_data', {})
+            operation_data = financial_data.get('operation_data', {})
+
+            # 获取报告期
+            stat_date = profit_data.get('statDate') or growth_data.get('statDate') or cash_flow_data.get('statDate') or '未知'
+
+            report = f"📊 {symbol} 基本面数据（来自BaoStock）\n\n"
+            report += f"📅 报告期: {stat_date}\n"
+            report += f"📈 数据来源: BaoStock\n\n"
+
+            # 收入与盈利
+            report += "💰 收入与盈利:\n"
+            revenue = self._safe_float_bs(profit_data.get('MBRevenue'))
+            if revenue is not None:
+                report += f"   营业收入: {revenue:,.2f} 元\n"
+
+            net_profit = self._safe_float_bs(profit_data.get('netProfit'))
+            if net_profit is not None:
+                report += f"   净利润: {net_profit:,.2f} 元\n"
+
+            eps_ttm = self._safe_float_bs(profit_data.get('epsTTM'))
+            if eps_ttm is not None:
+                report += f"   每股收益(TTM): {eps_ttm:.4f} 元\n"
+
+            # 盈利能力（ROE）
+            report += "\n💹 盈利能力:\n"
+            roe = self._safe_float_bs(profit_data.get('roeAvg'))
+            if roe is not None:
+                report += f"   净资产收益率(ROE): {roe:.2f}%\n"
+
+            np_margin = self._safe_float_bs(profit_data.get('npMargin'))
+            if np_margin is not None:
+                report += f"   净利率: {np_margin:.2f}%\n"
+
+            gp_margin = self._safe_float_bs(profit_data.get('gpMargin'))
+            if gp_margin is not None:
+                report += f"   毛利率: {gp_margin:.2f}%\n"
+
+            # 成长能力（归母净利润增速）
+            report += "\n📈 成长能力:\n"
+            yoy_pni = self._safe_float_bs(growth_data.get('YOYPNI'))
+            if yoy_pni is not None:
+                report += f"   归母净利润同比增长: {yoy_pni:.2f}%\n"
+
+            yoy_ni = self._safe_float_bs(growth_data.get('YOYNI'))
+            if yoy_ni is not None:
+                report += f"   净利润同比增长: {yoy_ni:.2f}%\n"
+
+            yoy_eps = self._safe_float_bs(growth_data.get('YOYEPSBasic'))
+            if yoy_eps is not None:
+                report += f"   基本每股收益同比增长: {yoy_eps:.2f}%\n"
+
+            yoy_equity = self._safe_float_bs(growth_data.get('YOYEquity'))
+            if yoy_equity is not None:
+                report += f"   净资产同比增长: {yoy_equity:.2f}%\n"
+
+            yoy_asset = self._safe_float_bs(growth_data.get('YOYAsset'))
+            if yoy_asset is not None:
+                report += f"   总资产同比增长: {yoy_asset:.2f}%\n"
+
+            # 现金流
+            report += "\n💵 现金流指标:\n"
+            cfo_to_or = self._safe_float_bs(cash_flow_data.get('CFOToOR'))
+            if cfo_to_or is not None:
+                report += f"   经营现金流/营业收入: {cfo_to_or:.4f}\n"
+                # 如果有营业收入，计算经营现金流近似值
+                if revenue is not None and revenue != 0:
+                    cfo_approx = cfo_to_or * revenue
+                    report += f"   经营活动现金流(估算): {cfo_approx:,.2f} 元\n"
+
+            cfo_to_np = self._safe_float_bs(cash_flow_data.get('CFOToNP'))
+            if cfo_to_np is not None:
+                report += f"   经营现金流/净利润: {cfo_to_np:.4f}\n"
+
+            cfo_to_gr = self._safe_float_bs(cash_flow_data.get('CFOToGr'))
+            if cfo_to_gr is not None:
+                report += f"   经营现金流/营业总收入: {cfo_to_gr:.4f}\n"
+
+            # 偿债能力
+            if balance_data:
+                report += "\n🏦 偿债能力:\n"
+                current_ratio = self._safe_float_bs(balance_data.get('currentRatio'))
+                if current_ratio is not None:
+                    report += f"   流动比率: {current_ratio:.2f}\n"
+
+                quick_ratio = self._safe_float_bs(balance_data.get('quickRatio'))
+                if quick_ratio is not None:
+                    report += f"   速动比率: {quick_ratio:.2f}\n"
+
+                liability_to_asset = self._safe_float_bs(balance_data.get('liabilityToAsset'))
+                if liability_to_asset is not None:
+                    report += f"   资产负债率: {liability_to_asset:.2f}%\n"
+
+            # 股本信息
+            total_share = self._safe_float_bs(profit_data.get('totalShare'))
+            if total_share is not None:
+                report += f"\n📋 总股本: {total_share:,.0f} 股\n"
+
+            liq_share = self._safe_float_bs(profit_data.get('liqaShare'))
+            if liq_share is not None:
+                report += f"📋 流通股本: {liq_share:,.0f} 股\n"
+
+            logger.info(f"✅ [BaoStock] 基本面数据获取成功: {symbol}, ROE={roe}, 归母净利润增速={yoy_pni}")
+            return report
+
+        except Exception as e:
+            logger.error(f"❌ [BaoStock] 获取{symbol}基本面数据失败: {e}", exc_info=True)
+            return self._try_fallback_fundamentals(symbol)
+
+    def _safe_float_bs(self, value) -> Optional[float]:
+        """BaoStock数据安全转换为浮点数，空字符串返回None"""
+        try:
+            if value is None or value == '' or value == 'None':
+                return None
+            return float(value)
+        except (ValueError, TypeError):
+            return None
+
     def _generate_fundamentals_analysis(self, symbol: str) -> str:
         """生成基本的基本面分析"""
         try:
@@ -2025,6 +2163,8 @@ class DataSourceManager:
                         result = self._get_tushare_fundamentals(symbol)
                     elif source == ChinaDataSource.AKSHARE:
                         result = self._get_akshare_fundamentals(symbol)
+                    elif source == ChinaDataSource.BAOSTOCK:
+                        result = self._get_baostock_fundamentals(symbol)
                     else:
                         continue
 

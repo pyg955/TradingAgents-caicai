@@ -1263,3 +1263,35 @@ async def delete_task(
     except Exception as e:
         logger.error(f"❌ 删除任务失败: {e}")
         raise HTTPException(status_code=500, detail=f"删除任务失败: {str(e)}")
+
+
+@router.get("/chanlun", response_model=Dict[str, Any])
+async def chanlun_analysis(
+    ticker: str = Query(..., description="股票代码"),
+    start_date: str = Query(None, description="开始日期 YYYY-MM-DD"),
+    end_date: str = Query(None, description="结束日期 YYYY-MM-DD"),
+    freq: str = Query("D", description="K线周期：D(日)、W(周)、M(月)、F120(120分钟)、F60(60分钟)、F30(30分钟)、F15(15分钟)、F5(5分钟)"),
+    user: dict = Depends(get_current_user)
+):
+    """独立缠论分析接口，直接调用 czsc 返回分析结果，不走 AI 工作流"""
+    import json
+    from datetime import datetime, timedelta
+
+    if not end_date:
+        end_date = datetime.now().strftime("%Y-%m-%d")
+    if not start_date:
+        start_date = end_date
+
+    try:
+        from tradingagents.agents.utils.agent_utils import Toolkit
+        result_str = Toolkit.get_chanlun_analysis.invoke({
+            "ticker": ticker,
+            "start_date": start_date,
+            "end_date": end_date,
+            "freq": freq
+        })
+        result = json.loads(result_str)
+        return {"success": True, "data": result}
+    except Exception as e:
+        logger.error(f"❌ 缠论分析失败: {e}")
+        raise HTTPException(status_code=500, detail=f"缠论分析失败: {str(e)}")

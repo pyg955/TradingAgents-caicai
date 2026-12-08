@@ -4,7 +4,7 @@
       <div class="login-header">
         <img src="/logo.png" alt="CaiCaiAgents" class="logo" />
         <h1 class="title">CaiCaiAgents</h1>
-        <p class="subtitle">多智能体股票分析学习平台</p>
+        <p class="subtitle">听话就完事了</p>
       </div>
 
       <el-card class="login-card" shadow="always">

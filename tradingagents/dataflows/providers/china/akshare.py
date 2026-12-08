@@ -107,7 +107,10 @@ class AKShareProvider(BaseStockDataProvider):
                             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
                             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-                            'Accept-Encoding': 'gzip, deflate, br',
+                            # 注意：不设置 Accept-Encoding 中的 br，因为 brotli 模块可能未安装，
+                            # 会导致东方财富 API 返回 brotli 压缩数据但 requests 无法解压，
+                            # 从而触发 RemoteDisconnected 异常
+                            'Accept-Encoding': 'gzip, deflate',
                             'Referer': 'https://www.eastmoney.com/',
                             'Connection': 'keep-alive',
                         }
@@ -128,18 +131,20 @@ class AKShareProvider(BaseStockDataProvider):
                         try:
                             return original_get(url, **kwargs)
                         except Exception as e:
-                            # 检查是否是SSL错误
+                            # 检查是否是SSL错误或连接被关闭
                             error_str = str(e)
-                            is_ssl_error = ('SSL' in error_str or 'ssl' in error_str or
-                                          'UNEXPECTED_EOF_WHILE_READING' in error_str)
+                            is_retryable_error = ('SSL' in error_str or 'ssl' in error_str or
+                                          'UNEXPECTED_EOF_WHILE_READING' in error_str or
+                                          'RemoteDisconnected' in error_str or
+                                          'Connection aborted' in error_str)
 
-                            if is_ssl_error and attempt < max_retries - 1:
-                                # SSL错误，等待后重试
+                            if is_retryable_error and attempt < max_retries - 1:
+                                # 可重试错误，等待后重试
                                 wait_time = 0.5 * (attempt + 1)  # 递增等待时间
                                 time.sleep(wait_time)
                                 continue
                             else:
-                                # 非SSL错误或已达到最大重试次数，直接抛出
+                                # 非重试错误或已达到最大重试次数，直接抛出
                                 raise
 
                 # 应用patch

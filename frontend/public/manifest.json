@@ -1,7 +1,7 @@
 {
   "name": "CaiCaiAgents",
   "short_name": "CaiCaiAgents",
-  "description": "多智能体股票分析平台",
+  "description": "猜猜Agents",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",
